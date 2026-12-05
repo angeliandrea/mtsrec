@@ -169,6 +169,10 @@ def main():
     if out:
         out.write(json.dumps({"inizio_epoch": time.time(), "inizio_perf_ns": time.perf_counter_ns(), "ip": a.ip}) + "\n")
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    # At connect the ATEM sends its whole state in one burst (over 2,000 commands on a 2 M/E Constellation 4K).
+    # With the default receive buffer part of it is lost while every command is written to disk: InCm never
+    # arrives, so no cut is logged. A larger buffer holds the burst.
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 * 1024 * 1024)
     s.settimeout(0.5)
     s.sendto(pacchetto(0x02, 0x53AB, dati=bytes([1, 0, 0, 0, 0, 0, 0, 0])), (a.ip, PORTA))
     comandi, ultimo, stato, inizio = 0, time.time(), False, time.time()
