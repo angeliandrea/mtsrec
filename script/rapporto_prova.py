@@ -182,6 +182,41 @@ def modello_atem(cartella):
     return ""
 
 
+def connessione_atem(cartella):
+    """Come è andata la connessione all'ATEM durante la registrazione (sezione 9.100): comandi, stato
+    iniziale completo o no, fin quando sono arrivati, silenzi e riagganci. Solo conti, niente indirizzi."""
+    try:
+        f = open(cartella / "atem.jsonl", encoding="utf-8")
+    except OSError:
+        return None
+    comandi, incm, silenzi, fine, t0, primo, ultimo = 0, 0, 0, None, None, None, None
+    with f:
+        for riga in f:
+            try:
+                x = json.loads(riga)
+            except ValueError:
+                continue
+            if t0 is None:
+                t0 = x.get("inizio_perf_ns")
+            if "cmd" in x:
+                comandi += 1
+                incm += x["cmd"] == "InCm"
+                primo = primo if primo is not None else x["perf_ns"]
+                ultimo = x["perf_ns"]
+            elif "avviso" in x and "answering" in x["avviso"] or x.get("avviso") == "ATEM silent for 3 s":
+                silenzi += 1
+            elif x.get("fine"):
+                fine = x
+    if not comandi or t0 is None:
+        return "  ATEM connection: no command received"
+    testo = (f"  ATEM connection: {comandi} commands, initial state {'complete' if incm else 'NOT complete (InCm missing)'}, "
+             f"commands from {(primo - t0) / 1e9:.1f} s to {(ultimo - t0) / 1e9:.1f} s after the start, {silenzi} silences")
+    if fine and "riagganci" in fine:
+        testo += (f", {fine['riagganci']} reconnections, {fine['fuori_ordine']} packets out of order resent by the ATEM, "
+                  f"{fine['doppi']} repeated")
+    return testo
+
+
 def conta_tagli(cartella):
     tagli = dissolvenze = 0
     try:
@@ -378,6 +413,9 @@ def parte_registrazione(n, cartella, p):
     t = conta_tagli(cartella)
     if t:
         righe.append(f"  ATEM edit: {t[0]} cuts, {t[1]} dissolves")
+    conn = connessione_atem(cartella)
+    if conn:
+        righe.append(conn)
     mk = conta_righe(cartella / "marker.csv")
     if mk is not None:
         righe.append(f"  Markers: {mk}")

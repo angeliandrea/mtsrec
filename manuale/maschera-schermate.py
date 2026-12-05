@@ -28,12 +28,12 @@ def salva(nome, origine, ritaglio=None):
     print(nome, im.size, (D / nome).stat().st_size // 1024, "KB")
 
 
-# solo verdetto, passi e cose da fare: più sotto ci sono i nomi dei dischi di rete di chi ha fatto la cattura
-salva("m-controllo.png", "system check.png", (0, 0, 1920, 486))
+# Dal manuale rev 10 (beta 13) le schermate sono intere, mai ritagliate (Andrea, 28 novembre 2026): il System
+# check a pagina intera, coi nomi dei dischi di rete d'esempio che schermate.py mette nella pagina prima della cattura.
+# Resta da vicino solo la cattura delle due tracce col tally, che è già una finestra intera ingrandita.
+salva("m-controllo.png", "system check intero.png")
 salva("m-registratore.png", "record in registrazione.png")
-salva("m-setup.png", "setup.png", (0, 0, 1920, 800))
+salva("m-setup.png", "setup.png")
 salva("m-traccia.png", "tracce da vicino.png")
-# dalla beta 12 i ritagli di Events e Review li misura schermate.py nella pagina (ritagli.json)
-R = json.loads((C / "ritagli.json").read_text(encoding="utf-8"))
-salva("m-review.png", "review.png", tuple(round(v) for v in R["review"]))
-salva("m-eventi.png", "record eventi.png", tuple(round(v) for v in R["eventi"]))
+salva("m-review.png", "review.png")
+salva("m-eventi.png", "record eventi.png")

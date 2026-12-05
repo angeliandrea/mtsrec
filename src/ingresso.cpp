@@ -310,7 +310,13 @@ HRESULT Ingresso::VideoInputFrameArrived(IDeckLinkVideoInputFrame* f, IDeckLinkA
         info.tc = (info.tc - r + g) % g;
     }
     tc_.store(info.tc);
-    tc_segnale_.store(info.tc_dal_segnale);
+    // A 59,94 l'ATEM mette il timecode RP188 su un fotogramma ogni due e l'altro si stima, esatto (5 dicembre
+    // 2026: 5788 fotogrammi su 11576, zero salti). Per la pagina e per la scelta del riferimento della misura
+    // il timecode è «dal segnale» se ne è arrivato uno negli ultimi 100 ms: prima lampeggiava a ogni fotogramma
+    // (rapporto di un tester, sezione 9.100). Il CSV resta fotogramma per fotogramma.
+    if (info.tc_dal_segnale) ultimo_tc_segnale_us_ = info.hw_us;
+    tc_segnale_.store(info.tc_dal_segnale ||
+                      (ultimo_tc_segnale_us_ != 0 && info.hw_us - ultimo_tc_segnale_us_ < 100000));
 
     // L'audio arriva nello stesso callback del fotogramma: resta valido finché non si torna.
     const int32_t* audio = nullptr;

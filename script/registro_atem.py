@@ -1,9 +1,16 @@
 """Registro dell'ATEM per mtsrec: sola lettura in rete, UDP 9910.
 
 Fa l'aggancio, conferma i pacchetti e scrive ogni comando che arriva con l'istante di arrivo
-(perf_counter_ns, lo stesso orologio di Windows del registratore), riga per riga e subito su
-disco: se la macchina si spegne il registro arriva fino all'ultimo comando ricevuto.
+(perf_counter_ns, lo stesso orologio di Windows del registratore). Su disco va a blocchi, al più
+ogni quarto di secondo: se la macchina si spegne il registro arriva fin quasi all'ultimo comando.
 Non manda niente che cambi lo stato dell'ATEM. Protocollo di atem_rete.py (sezione 9.48).
+
+Dalla beta 13 (sezione 9.100) i pacchetti si prendono solo in ordine, come fa atem-connection, la
+libreria di Bitfocus Companion: l'ATEM legge una conferma come «ricevuto tutto fino a qui», quindi
+confermare un pacchetto arrivato dopo un buco gli faceva credere arrivati anche quelli persi, e non
+li rimandava più. Persi durante lo stato iniziale, se ne andava anche InCm e nessun taglio veniva
+contato. Ora un pacchetto fuori ordine si scarta senza conferma e l'ATEM lo rimanda. Se durante una
+registrazione l'ATEM tace 3 secondi il registro si riaggancia da capo, e lo annota.
 
 Dalla beta 12 tiene anche lo stato dal vivo per la pagina del registratore (sezione 9.93):
     --vivo FILE    programma, anteprima, mix e aux del M/E 1, riscritto a ogni cambio e ogni secondo
@@ -24,10 +31,30 @@ from cadenza import Cadenza
 
 PORTA = 9910
 EVENTI = ("PrgI", "PrvI", "TrPs", "TlIn", "TlSr")
+ID_MAX = 0x8000                 # i numeri dei pacchetti dell'ATEM girano a 15 bit
+BUFFER = 4 << 20                # ricezione: lo stato iniziale di un Constellation 4K supera gli 11.000 comandi
+RIAGGANCIO = 3.0                # secondi di silenzio dopo cui, registrando, si aggancia da capo
 
 
 def pacchetto(flag, sessione, ack=0, id_locale=0, dati=b""):
     return struct.pack(">HHHHHH", (flag << 11) | (12 + len(dati)), sessione, ack, 0, 0, id_locale) + dati
+
+
+def piu_vecchio(a, b):
+    """True se il pacchetto a viene prima di b, contando il giro dei 15 bit."""
+    return a != b and (b - a) % ID_MAX < ID_MAX // 2
+
+
+def aggancia(ip):
+    """Un socket nuovo, quindi una porta nuova, e il saluto: l'ATEM risponde con una sessione nuova."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(0.5)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, BUFFER)
+    except OSError:
+        pass
+    s.sendto(pacchetto(0x02, 0x53AB, dati=bytes([1, 0, 0, 0, 0, 0, 0, 0])), (ip, PORTA))
+    return s
 
 
 def scrivi_subito(percorso, dati):
@@ -165,54 +192,92 @@ def main():
         threading.Thread(target=lambda: (sys.stdin.read(), stop.set()), daemon=True).start()
 
     vivo = Vivo(a.vivo, a.tagli, Cadenza.da_modo(a.modo), a.ip) if (a.vivo or a.tagli) else None
-    out = open(a.uscita, "w", encoding="utf-8", buffering=1) if a.uscita else None   # una riga alla volta
+    out = open(a.uscita, "w", encoding="utf-8", buffering=1 << 16) if a.uscita else None
     if out:
         out.write(json.dumps({"inizio_epoch": time.time(), "inizio_perf_ns": time.perf_counter_ns(), "ip": a.ip}) + "\n")
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.settimeout(0.5)
-    s.sendto(pacchetto(0x02, 0x53AB, dati=bytes([1, 0, 0, 0, 0, 0, 0, 0])), (a.ip, PORTA))
-    comandi, ultimo, stato, inizio = 0, time.time(), False, time.time()
+        out.flush()
+    s = aggancia(a.ip)
+    preso = None                  # l'ultimo pacchetto preso in ordine; None finché l'ATEM non risponde al saluto
+    comandi, ultimo, stato, inizio, scaricato = 0, time.time(), False, time.time(), time.time()
+    conti = {"pacchetti": 0, "fuori_ordine": 0, "doppi": 0, "silenzi": 0, "riagganci": 0}
     codice = 0
     try:
         while not stop.is_set():
             if vivo:
                 vivo.scrivi()
+            if out and time.time() - scaricato >= 0.25:
+                out.flush()
+                scaricato = time.time()
             try:
                 d, _ = s.recvfrom(65535)
             except socket.timeout:
-                if time.time() - ultimo > 3:                       # l'ATEM tace: lo si dice nel registro
-                    if out:
-                        out.write(json.dumps({"perf_ns": time.perf_counter_ns(), "avviso": "ATEM silent for 3 s"}) + "\n")
-                    if vivo and not vivo.muto:
-                        vivo.muto, vivo.cambiato = True, True
-                    if ascolto and time.time() - ultimo > 5:
-                        codice = 2                                 # il registratore lo rilancia, con un aggancio nuovo
-                        break
-                    if out:
-                        ultimo = time.time()
+                d = None
+            # il silenzio si misura dall'ultimo pacchetto preso: un ATEM che rimanda soltanto
+            # pacchetti che non si possono prendere è come un ATEM che tace
+            if time.time() - ultimo > RIAGGANCIO:                  # l'ATEM tace: lo si dice nel registro
+                if out:
+                    out.write(json.dumps({"perf_ns": time.perf_counter_ns(), "avviso": "ATEM not answering for 3 s"}) + "\n")
+                if vivo and not vivo.muto:
+                    vivo.muto, vivo.cambiato = True, True
+                if ascolto and time.time() - ultimo > 5:
+                    codice = 2                                     # il registratore lo rilancia, con un aggancio nuovo
+                    break
+                if out:                                            # registrando non ci si ferma: si riaggancia
+                    s.close()
+                    s, preso = aggancia(a.ip), None
+                    conti["silenzi"] += 1
+                    conti["riagganci"] += 1
+                    out.write(json.dumps({"perf_ns": time.perf_counter_ns(), "riaggancio": conti["riagganci"]}) + "\n")
+                    print("ATEM log: no answer for 3 s, connecting again", flush=True)
+                    ultimo = time.time()
+                    continue                                       # d, se c'è, era del socket di prima
+            if d is None or len(d) < 12:
                 continue
             t = time.perf_counter_ns()
-            ultimo = time.time()
             flag = d[0] >> 3
             sess = struct.unpack(">H", d[2:4])[0]
             id_remoto = struct.unpack(">H", d[10:12])[0]
-            if flag & 0x02:
-                if d[12] != 2:
-                    raise RuntimeError(f"connection refused, code {d[12]}")
+            if flag & 0x02:                                        # risposta al saluto
+                risposta = d[12] if len(d) > 12 else None
+                if risposta != 2:
+                    if ascolto:                                    # da fermo lo si dice e il registratore riprova
+                        raise RuntimeError(f"connection refused, code {risposta}")
+                    # registrando si riprova. Il codice 4 l'ATEM lo manda quando la risposta al saluto
+                    # si era persa e la sessione è scaduta: dopo non arriva niente (sezione 9.100)
+                    out.write(json.dumps({"perf_ns": t, "avviso": f"ATEM answered the connection with code {risposta}"}) + "\n")
+                    ultimo = time.time() - RIAGGANCIO + 1.0        # si saluta di nuovo fra un secondo
+                    continue
                 s.sendto(pacchetto(0x10, sess, 0), (a.ip, PORTA))
+                preso = id_remoto
+                ultimo = time.time()
                 continue
-            if flag & 0x01:
-                s.sendto(pacchetto(0x10, sess, id_remoto), (a.ip, PORTA))
+            if preso is None:                                      # un resto della sessione di prima
+                continue
+            conti["pacchetti"] += 1
+            if not flag & 0x01:
+                ultimo = time.time()
+            else:
+                if id_remoto == (preso + 1) % ID_MAX:              # il prossimo: si prende e si conferma
+                    preso = id_remoto
+                    ultimo = time.time()
+                    s.sendto(pacchetto(0x10, sess, preso), (a.ip, PORTA))
+                elif piu_vecchio(id_remoto, preso) or id_remoto == preso:
+                    conti["doppi"] += 1                            # già preso: si conferma di nuovo l'ultimo
+                    s.sendto(pacchetto(0x10, sess, preso), (a.ip, PORTA))
+                    continue
+                else:                                              # dopo un buco: l'ATEM rimanda il mancante
+                    conti["fuori_ordine"] += 1
+                    continue
             lunghezza = struct.unpack(">H", d[0:2])[0] & 0x07FF
             i = 12
-            nel = []
-            while i + 8 <= lunghezza:
+            nel, righe = [], []
+            while i + 8 <= min(lunghezza, len(d)):
                 n = struct.unpack(">H", d[i:i + 2])[0]
                 if n < 8:
                     break
                 nome = d[i + 4:i + 8].decode("ascii", "replace")
                 if out:
-                    out.write(json.dumps({"perf_ns": t, "cmd": nome, "hex": d[i + 8:i + n].hex()}) + "\n")
+                    righe.append(json.dumps({"perf_ns": t, "cmd": nome, "hex": d[i + 8:i + n].hex()}))
                 nel.append((nome, d[i + 8:i + n]))
                 comandi += 1
                 if nome == "InCm" and not stato:
@@ -220,6 +285,8 @@ def main():
                     if out:
                         print("ATEM log: initial state received", flush=True)
                 i += n
+            if righe:
+                out.write("\n".join(righe) + "\n")
             if vivo and nel:
                 vivo.pacchetto(nel, t)
     except Exception as e:
@@ -235,10 +302,11 @@ def main():
             vivo.muto = vivo.muto or codice != 0
             vivo.scrivi(forza=True)
         if out:
-            out.write(json.dumps({"perf_ns": time.perf_counter_ns(), "fine": True, "comandi": comandi}) + "\n")
+            out.write(json.dumps({"perf_ns": time.perf_counter_ns(), "fine": True, "comandi": comandi, **conti}) + "\n")
             out.close()
     if out:
-        print(f"ATEM log: {comandi} commands", flush=True)
+        print(f"ATEM log: {comandi} commands, {conti['fuori_ordine']} packets out of order resent by the ATEM, "
+              f"{conti['riagganci']} reconnections", flush=True)
     return codice
 
 

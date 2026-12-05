@@ -87,6 +87,7 @@ private:
     std::atomic<ULONG> rif_{1};
     std::atomic<int64_t> fotogrammi_{0};
     std::atomic<bool> segnale_{false}, tc_segnale_{false};
+    int64_t ultimo_tc_segnale_us_ = 0;                 // solo dal filo della scheda: l'ultimo timecode letto dal segnale
     std::atomic<int> tc_{-1}, ritardo_{0};
     std::atomic<bool> misura_{false};
     mutable std::mutex m_luci_;

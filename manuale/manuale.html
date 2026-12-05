@@ -5,7 +5,7 @@
 <title>Multicam Timecode Sync Recorder User Manual</title>
 <style>
 @page { size: A4; margin: 16mm 17mm 18mm 17mm;
-  @bottom-left { content: "Multicam Timecode Sync Recorder {{VERSIONE}} · User Manual rev 09"; font: 8pt "Segoe UI", sans-serif; color: #888; }
+  @bottom-left { content: "Multicam Timecode Sync Recorder {{VERSIONE}} · User Manual rev 10"; font: 8pt "Segoe UI", sans-serif; color: #888; }
   @bottom-right { content: counter(page) " / " counter(pages); font: 8pt "Segoe UI", sans-serif; color: #888; } }
 @page :first { @bottom-left { content: none; } @bottom-right { content: none; } }
 * { box-sizing: border-box; }
@@ -61,7 +61,7 @@ a { color: #2f5f97; text-decoration: none; }
     <div class="sotto">ISO recording for ATEM switchers on Blackmagic DeckLink cards, with the Resolve project built at STOP</div>
   </div>
   <div class="dati">
-    <p><b>Program version {{VERSIONE}}</b> · manual revision 09 · 28 November 2026</p>
+    <p><b>Program version {{VERSIONE}}</b> · manual revision 10 · 5 December 2026</p>
     <p>This is a beta version, free of charge and provided as is, without any warranty. Never use it as the only recorder of a show you cannot repeat: always keep another recording running.</p>
     <p>ATEM, DeckLink, HyperDeck, Desktop Video, DaVinci Resolve and Blackmagic Design are trademarks of Blackmagic Design Pty Ltd. Premiere Pro is a trademark of Adobe. Multicam Timecode Sync Recorder is not affiliated with or endorsed by any of them.</p>
   </div>
@@ -128,7 +128,7 @@ a { color: #2f5f97; text-decoration: none; }
 
 <h1 id="controllo">4 First launch: the system check</h1>
 <p>The first time, before its own window, the recorder checks the machine. It takes about twenty seconds and runs only once: the result is saved, and the check repeats by itself when the hardware changes.</p>
-<figure><img src="img/m-controllo.png" alt="System check"><figcaption>Figure 1 – The top of the system check: the verdict, the list of checks and the items to fix. The details follow below. Network addresses and folder names in the pictures of this manual are examples.</figcaption></figure>
+<figure><img src="img/m-controllo.png" alt="System check"><figcaption>Figure 1 – The system check: the verdict, the list of checks, the items to fix and below them the details of the machine. Network addresses, drive and folder names in the pictures of this manual are examples.</figcaption></figure>
 <p>It covers:</p>
 <ul>
   <li>operating system, processor, memory and graphics cards</li>
@@ -255,7 +255,7 @@ python\python.exe script\mappa_porte.py --atem &lt;ATEM address&gt; --aux 9-12</
   <li><b>First line</b>: the name, which is the file name. It comes from the name of the source on the aux, read from the ATEM. Type over it to change it, before REC: the name you type stays for the following recordings, and a setup you save keeps it. Clear it to go back to the name of the source. While recording the field shows the name of the file being written. Next to it the aux output cabled to the input, such as <span class="ui">AUX 1</span>, and the source on that aux when you have given the track another name (<i>← Camera 1</i>).</li>
   <li><b>Tally</b>, on the thumbnail, as on a camera: <span class="ui">PGM</span> in red when the source on the aux of the track is on air on the program of M/E 1, also during a dissolve, and <span class="ui">PVW</span> in green when it is in preview. It comes from the ATEM as it happens, so it needs the input map (<a href="#mappa">5.2</a>) and an ATEM that answers. A track that records an output of an M/E, such as its program, shows <span class="ui">ME1 PGM</span> in violet.</li>
   <li><b>Second line</b>: the capture card, its input, the connector and the format arriving, such as <i>DeckLink Duo 2 · Input 4 · SDI · 1080p25</i>. A format different from the ATEM appears in red, such as <i>1080p50, not 1080p25: this input stays empty</i>.</li>
-  <li><b>Third line</b>: the timecode the input receives and where it comes from. <span class="ui">TC from signal</span> when it comes from the ATEM, <span class="ui">estimated TC</span> when the recorder counts it, <span class="ui">no signal</span>. An input that the input map does not know says <i>not in the input map</i>. On the right, the frames this track has dropped in the current or last recording.</li>
+  <li><b>Third line</b>: the timecode the input receives and where it comes from. <span class="ui">TC from signal</span> when it comes from the ATEM, <span class="ui">estimated TC</span> when the recorder counts it, <span class="ui">no signal</span>. At 50, 59.94 and 60 frames per second the ATEM puts its timecode on one frame of each pair and the recorder computes the other one exactly: the line still says <span class="ui">TC from signal</span>. An input that the input map does not know says <i>not in the input map</i>. On the right, the frames this track has dropped in the current or last recording.</li>
   <li><b>Fourth line</b>, with the rows at height M or L: the audio levels in numbers before recording, then duration, size, repeated and black frames and the longest queue of the track.</li>
   <li><span class="ui">R</span> arms the track: only armed tracks are recorded.</li>
   <li><b>Levels</b>: two meters next to R, in peak dBFS on the ATEM mixer scale: green up to −20, yellow up to −9, then red. A mark holds the peak for two seconds.</li>
@@ -273,7 +273,7 @@ python\python.exe script\mappa_porte.py --atem &lt;ATEM address&gt; --aux 9-12</
 <p><b>The Program lane</b>, above the tracks, shows the program of M/E 1 of the ATEM cut by cut, as the switcher sends it: one block per source with its name, each source with a color of its own. A dissolve shows as a fade at the start of its block, as long as the dissolve. These are the same cuts and dissolves that the Resolve project receives at STOP (<a href="#resolve">chapter 10</a>), so you can check the edit while the show is still running. Markers cross the lane too. Next to <span class="ui">Program</span>: how many cuts and dissolves so far, and the source on air. Before REC only the source on air is shown. Without an ATEM in Settings the lane says so, and there is no tally.</p>
 
 <h2 id="pannello-marker">6.8 Record: markers and events</h2>
-<figure><img src="img/m-eventi.png" alt="Events list" style="width:42%"><figcaption>Figure 5 – The Events list after a recording.</figcaption></figure>
+<figure><img src="img/m-eventi.png" alt="Record page with the Events list"><figcaption>Figure 5 – The Record page after a recording, with the Events list open on the right.</figcaption></figure>
 <p>On the right, two lists, chosen with the two buttons on top.</p>
 <ul>
   <li><span class="ui">Markers</span>: all the markers of the recording, newest first, with text and timecode. Under the list the text field, the colors and <span class="ui">Add marker</span>: see <a href="#marker">chapter 8</a>.</li>
@@ -363,6 +363,7 @@ python\python.exe script\mappa_porte.py --atem &lt;ATEM address&gt; --aux 9-12</
   <li>the project settings matching the recording: 1920×1080 or 3840×2160, the frame rate of the recording, drop-frame timecode at 29.97 and 59.94 when the ATEM uses it, interlaced for 1080i</li>
 </ul>
 <p>The project is called <i>mtsrec - &lt;recording name&gt;</i> and is also exported as a <code>.drp</code> file in the recording folder.</p>
+<p><b>If the ATEM stops answering during a recording</b>, after 3 seconds the recorder connects again by itself, and the Events list shows it. A cut made while the ATEM was not answering is placed when it answers again, with a yellow <i>ATEM</i> marker on the timeline that says so: check that point. Two cuts that cancel each other inside the silence, away and back to the same source, cannot be seen.</p>
 <h2 id="resolve-requisiti">10.1 What Resolve needs</h2>
 <ul>
   <li><b>DaVinci Resolve Studio</b>, installed on the same computer.</li>
@@ -398,7 +399,7 @@ python\python.exe script\mappa_porte.py --atem &lt;ATEM address&gt; --aux 9-12</
   <li><span class="ui">Save report to Desktop</span> saves a small zip, about 15 KB, on your Desktop and opens the folder with the file selected.</li>
   <li>Send it the way you prefer: <span class="ui">Open upload page</span> opens the developer's Filemail page in your web browser, where you drop the zip and press Send; or attach it to an email to the address shown on screen, with the subject shown there.</li>
 </ul>
-<p>The report contains the system check, the settings, the input map, the versions of Desktop Video, Resolve and WebView2, the last five recordings (frames written and dropped per track, timecode, processor load, cuts, markers and the Resolve project) and the last lines of the session logs, with every warning and error. It contains no video, no IP addresses, no computer or user names, no file paths, no recording or source names. A random ID, chosen once per machine, tells the reports apart. The program never sends anything by itself.</p>
+<p>The report contains the system check, the settings, the input map, the versions of Desktop Video, Resolve and WebView2, the last five recordings (frames written and dropped per track, timecode, processor load, cuts, the ATEM connection, markers and the Resolve project) and the last lines of the session logs, with every warning and error. It contains no video, no IP addresses, no computer or user names, no file paths, no recording or source names. A random ID, chosen once per machine, tells the reports apart. The program never sends anything by itself.</p>
 
 <h1 id="problemi">14 Troubleshooting</h1>
 <table>

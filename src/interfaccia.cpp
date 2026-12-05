@@ -126,7 +126,7 @@ struct App {
 // che scrive lo stesso file. Se l'ATEM tace lo script esce da solo e qui si rilancia, al più ogni 5 secondi.
 // Sola lettura: nell'ATEM non scrive niente (sezione 9.93).
 static void cura_ascolto(App& a) {
-    const bool voluto = a.fase == ferma && a.accettato && !a.imp.atem.empty();
+    const bool voluto = a.fase == ferma && a.accettato && !a.imp.atem.empty() && !a.esci;
     if (a.ascolto.attivo() && (!voluto || a.ascolto_ip != a.imp.atem || a.ascolto.finito())) a.ascolto.ferma();
     if (!voluto || a.ascolto.attivo() || adesso_us() - a.ascolto_avviato_us < 5'000'000) return;
     a.ascolto_avviato_us = adesso_us();
@@ -1304,21 +1304,51 @@ int interfaccia(bool controllo, Apertura apertura) {
     }
     tast->finito = true;
     std::printf("closing\n");
+    // La chiusura (beta 13, sezione 9.100). Il 5 dicembre 2026 il registratore è rimasto appeso qui oltre
+    // un minuto, col figlio che ascolta l'ATEM ancora vivo. Il server della pagina è l'unico che lancia
+    // lavori nuovi (formato e nomi dall'ATEM, ascolto, ricerca, misure): se resta acceso mentre qui si
+    // aspettano i fili, una richiesta arrivata dopo ne fa ripartire uno già aspettato, e il figlio
+    // dell'ascolto si riaccende. Quindi si ferma per primo; dopo, l'ascolto lo si può fermare da qui.
+    // Se un passo dura più di 5 secondi la console lo dice, e il registro della sessione lo tiene.
+    auto passo = std::make_shared<std::atomic<const char*>>("window");
+    auto chiuso = std::make_shared<std::atomic<bool>>(false);
+    std::thread([passo, chiuso] {
+        for (int s = 1; !chiuso->load(); ++s) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            if (!chiuso->load() && s % 5 == 0) std::printf("closing: still waiting for %s (%d s)\n", passo->load(), s);
+        }
+    }).detach();
+    a->esci = true;
     finestra.chiudi();
-    if (a->lavoro.joinable()) a->lavoro.join();
-    if (a->filo_nomi.joinable()) a->filo_nomi.join();
-    if (a->filo_formato.joinable()) a->filo_formato.join();
-    if (a->filo_misura.joinable()) a->filo_misura.join();
-    if (a->filo_cerca.joinable()) a->filo_cerca.join();
-    if (a->filo_ritardi.joinable()) a->filo_ritardi.join();
-    if (a->filo_mappa.joinable()) a->filo_mappa.join();
-    if (a->filo_ripara.joinable()) a->filo_ripara.join();
+    *passo = "page server";
     a->marcatore->ferma();
+    *passo = "ATEM listening";
+    a->ascolto.ferma();
+    *passo = "recording thread";
+    if (a->lavoro.joinable()) a->lavoro.join();
+    *passo = "ATEM names";
+    if (a->filo_nomi.joinable()) a->filo_nomi.join();
+    *passo = "ATEM format";
+    if (a->filo_formato.joinable()) a->filo_formato.join();
+    *passo = "drive measurement";
+    if (a->filo_misura.joinable()) a->filo_misura.join();
+    *passo = "network search";
+    if (a->filo_cerca.joinable()) a->filo_cerca.join();
+    *passo = "delay measurement";
+    if (a->filo_ritardi.joinable()) a->filo_ritardi.join();
+    *passo = "input map";
+    if (a->filo_mappa.joinable()) a->filo_mappa.join();
+    *passo = "repair of interrupted recordings";
+    if (a->filo_ripara.joinable()) a->filo_ripara.join();
+    *passo = "recording";
     a->reg.reset();
+    *passo = "DeckLink inputs";
     for (auto& in : a->ingressi) in->ferma();
     a->ingressi.clear();
     for (auto& p : a->porte) p.scheda->Release();
+    *passo = "the rest";
     a.reset();
     CoUninitialize();
+    *chiuso = true;
     return 0;
 }

@@ -109,7 +109,21 @@ def leggi(percorso, fps=FPS, arrivi=None):
     programma = anteprima = None
     iniziale = None                                      # in onda prima del primo taglio
     stile, in_mix, pronto = 0, False, False
-    for r in comandi:
+    # Dalla beta 13 il registro si riaggancia se l'ATEM tace (sezione 9.100): l'ATEM rimanda lo stato
+    # iniziale, e un PrgI diverso lì dentro è un taglio fatto mentre non rispondeva, all'ora del ritorno.
+    riagganciato = False
+    # Le registrazioni fino alla beta 12 potevano perdere InCm (sezione 9.100): senza, lo stato si
+    # considera completo un secondo dopo il primo comando, quando lo stato iniziale è finito da un pezzo
+    senza_incm = not any(r["cmd"] == "InCm" for r in comandi)
+    pronto_da = comandi[0]["perf_ns"] + 1_000_000_000 if comandi and senza_incm else None
+    for r in righe:
+        if "riaggancio" in r:
+            riagganciato = True
+            continue
+        if "cmd" not in r:
+            continue
+        if pronto_da is not None and not pronto and r["perf_ns"] >= pronto_da:
+            pronto, iniziale = True, programma
         b = bytes.fromhex(r["hex"])
         c = r["cmd"]
         if c == "InPr" and len(b) >= 26:
@@ -120,12 +134,15 @@ def leggi(percorso, fps=FPS, arrivi=None):
         elif c == "PrvI" and b[0] == 0:
             anteprima = struct.unpack(">H", b[2:4])[0]
         elif c == "InCm":
-            pronto = True
-            iniziale = programma
+            if not pronto:
+                iniziale = programma
+            pronto, riagganciato = True, False
         elif c == "PrgI" and b[0] == 0:
             s = struct.unpack(">H", b[2:4])[0]
             if pronto and s != programma and not in_mix:
                 x, nota = in_arrivo(r["perf_ns"])
+                if riagganciato:
+                    nota = ("⚠ switched while the ATEM was not answering: the cut is placed when it answered again " + nota).strip()
                 tagli.append({"tc": x + 2, "tipo": "cut", "durata": 0, "sorgente": s,
                               "nota": nota, "perf_ns": r["perf_ns"]})
             elif pronto and in_mix and s != programma:
