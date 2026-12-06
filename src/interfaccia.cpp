@@ -84,6 +84,7 @@ struct App {
     std::vector<const Porta*> porte_ingresso;         // una riga della pagina per ognuna
     std::vector<std::unique_ptr<Ingresso>> ingressi;  // uno per porta d'ingresso
     std::vector<std::string> errori_porte;            // vuoto se la porta è aperta
+    std::vector<char> a_riposo;                       // 1 se la porta è chiusa perché non ha una traccia («solo_tracce»)
     std::string modo_aperto;
     int audio_aperto = -1;
     std::unique_ptr<Marcatore> marcatore;
@@ -135,6 +136,13 @@ static void cura_ascolto(App& a) {
     if (!a.ascolto.avvia(a.imp.atem, "", e, file_atem_vivo())) std::printf("⚠ ATEM listening: %s\n", e.c_str());
 }
 
+// Con «solo_tracce» si apre una porta solo se ha una traccia. Senza nessuna traccia si aprono tutte:
+// se no non ci sarebbe niente da guardare per scegliere.
+static const char* const PORTA_A_RIPOSO = "closed: no track on this input";
+static bool da_aprire(const App& a, size_t k) {
+    return !a.imp.solo_tracce || a.imp.tracce.empty() || a.imp.ha_traccia(a.ingressi[k]->nome());
+}
+
 // Le porte d'ingresso aperte in anteprima col formato e l'audio delle impostazioni. Si riaprono
 // quando cambiano, mai mentre si registra.
 void apri_porte(App& a) {
@@ -149,10 +157,14 @@ void apri_porte(App& a) {
         for (const Porta* p : a.porte_ingresso) {
             a.ingressi.push_back(std::make_unique<Ingresso>(p->scheda, p->nome, a.orologio));
             a.errori_porte.emplace_back();
+            a.a_riposo.push_back(0);
         }
+    size_t aperte = 0;
     for (size_t k = 0; k < a.ingressi.size(); ++k) {
         a.ingressi[k]->imposta_ritardo(a.imp.ritardo(a.ingressi[k]->nome()));
         a.ingressi[k]->ferma();
+        a.a_riposo[k] = da_aprire(a, k) ? 0 : 1;
+        if (a.a_riposo[k]) { a.errori_porte[k] = PORTA_A_RIPOSO; continue; }
         std::string e;
         if (!a.ingressi[k]->apri(bmd, a.imp.audio, e) || !a.ingressi[k]->avvia(e)) {
             a.ingressi[k]->ferma();
@@ -160,11 +172,39 @@ void apri_porte(App& a) {
             std::printf("⚠ %s\n", a.errori_porte[k].c_str());
         } else {
             a.errori_porte[k].clear();
+            ++aperte;
         }
     }
     a.modo_aperto = a.imp.modo;
     a.audio_aperto = a.imp.audio;
-    std::printf("%zu inputs open in preview, %s, audio %d channels\n", a.ingressi.size(), a.imp.modo.c_str(), a.imp.audio);
+    std::printf("%zu of %zu inputs open in preview, %s, audio %d channels\n", aperte, a.ingressi.size(), a.imp.modo.c_str(), a.imp.audio);
+}
+
+// Dopo un cambio delle tracce o di «solo_tracce», a registratore fermo: si apre e si chiude solo quello che
+// cambia. Le altre porte restano come sono e la loro anteprima non salta.
+void adegua_porte(App& a) {
+    if (a.ingressi.empty() || a.modo_aperto.empty()) return;
+    const BMDDisplayMode bmd = modo_decklink(a.imp.modo);
+    for (size_t k = 0; k < a.ingressi.size(); ++k) {
+        const bool serve = da_aprire(a, k);
+        if (serve && a.a_riposo[k]) {
+            a.a_riposo[k] = 0;
+            std::string e;
+            if (!a.ingressi[k]->apri(bmd, a.imp.audio, e) || !a.ingressi[k]->avvia(e)) {
+                a.ingressi[k]->ferma();
+                a.errori_porte[k] = e.empty() ? "cannot be opened" : e;
+                std::printf("⚠ %s\n", a.errori_porte[k].c_str());
+            } else {
+                a.errori_porte[k].clear();
+                std::printf("%s: opened, it has a track\n", a.ingressi[k]->nome().c_str());
+            }
+        } else if (!serve && !a.a_riposo[k]) {
+            a.ingressi[k]->ferma();
+            a.a_riposo[k] = 1;
+            a.errori_porte[k] = PORTA_A_RIPOSO;
+            std::printf("%s: closed, no track\n", a.ingressi[k]->nome().c_str());
+        }
+    }
 }
 
 void aggiorna_disco(App& a) {
@@ -377,6 +417,7 @@ std::string stato_json(App& a) {
         if (aperta && in.canali_audio() >= 2) { l1 = dbfs(in.picco(0)); l2 = dbfs(in.picco(1)); }
         r += std::string(k ? "," : "") + "{\"n\":" + std::to_string(k) + ",\"porta\":" + json_testo(in.nome()) +
              ",\"connettore\":" + json_testo(a.porte_ingresso[k]->connettore) + ",\"aperta\":" + json_si(aperta) +
+             ",\"a_riposo\":" + json_si(a.a_riposo[k] != 0) +
              ",\"errore\":" + json_testo(a.errori_porte[k]) + ",\"segnale\":" + json_si(aperta && in.segnale()) +
              ",\"tc\":\"" + (aperta && in.tc() >= 0 ? tc_testo(in.tc(), a.orologio.cadenza()) : std::string("--")) + "\"" +
              ",\"tc_dal_segnale\":" + json_si(aperta && in.tc_dal_segnale()) + ",\"formato\":" + json_testo(in.formato_arrivo()) + ",\"formato_registratore\":" +
@@ -884,6 +925,7 @@ bool rispondi(App& a, const std::string& percorso, const std::string& query, std
             a.imp.da_query(query, errore);
             a.imp.salva();
             if (a.imp.modo != a.modo_aperto || a.imp.audio != a.audio_aperto) apri_porte(a);
+            else adegua_porte(a);
             for (auto& in : a.ingressi) in->imposta_ritardo(a.imp.ritardo(in->nome()));
             if (a.imp.atem != atem) {
                 std::lock_guard<std::mutex> l(a.m);
@@ -907,6 +949,7 @@ bool rispondi(App& a, const std::string& percorso, const std::string& query, std
             errore = setup_carica(parametro_query(query, "carica"), a.imp);
             if (errore.empty()) {
                 if (a.imp.modo != a.modo_aperto || a.imp.audio != a.audio_aperto) apri_porte(a);
+                else adegua_porte(a);
                 for (auto& in : a.ingressi) in->imposta_ritardo(a.imp.ritardo(in->nome()));
                 if (a.imp.atem != atem) {
                     std::lock_guard<std::mutex> l(a.m);

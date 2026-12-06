@@ -613,6 +613,7 @@ table.elenco { border-collapse:collapse; width:100%; font-size:12.5px; }
         <label>Expected duration</label><select id="limite"><option value="0">until STOP</option><option value="2">2 hours</option><option value="3">3 hours</option><option value="4">4 hours</option><option value="6">6 hours</option></select>
         <label>Broadcast WAV</label><div class="fisso">yes<em>always alongside the MOV files</em></div>
         <label>Resolve project</label><select id="resolve"><option value="true">yes, when recording ends</option><option value="false">no</option></select>
+        <label>Inputs</label><select id="solo_tracce" title="Every open input sends its frames to the computer, with or without a track. On a card in a Thunderbolt chassis or in a slot with few lanes, eight inputs at 1080p59.94 can be more than the link carries, and every input loses frames. With this choice the inputs without a track stay closed."><option value="false">all open</option><option value="true">open only the inputs with a track</option></select>
         <label>ATEM</label><div class="con-tasto"><input type="text" id="atem" placeholder="none"><button class="piccolo" id="leggi-nomi" title="Reads the names of the sources on the aux outputs from the ATEM again">Names</button></div>
         <label>HyperDeck</label><input type="text" id="hyperdeck" placeholder="none">
         <label>Delays</label><div class="con-tasto"><div class="fisso" id="rit-info" title="Each input's delay is set in the Inputs table below, in frames">tick “meas.” in the Inputs table</div><button class="piccolo" id="misura-ritardi" title="Cuts between bars and black on the ATEM program to measure the delay of the ticked inputs: off air only">Measure</button></div>
@@ -993,7 +994,7 @@ function migraTracce() {
 // ============================================================ Add track: le porte libere, fino al limite
 function barraAggiungi() {
   const sel = $("agg-porta"), lista = listaTracce();
-  const libere = S.ingressi.filter(d => d.aperta && !lista.some(t => t.porta === d.porta));
+  const libere = S.ingressi.filter(d => (d.aperta || d.a_riposo) && !lista.some(t => t.porta === d.porta));
   const etichetta = d => d.porta.replace(/^DeckLink\s+/i, "") + " · " + d.connettore + (d.aux > 0 ? " · AUX " + d.aux + (d.nome_sorgente ? " ← " + d.nome_sorgente : "") : " · not in the input map");
   const chiave = libere.map(etichetta).join("|");
   if (sel.dataset.chiave !== chiave) {
@@ -1025,7 +1026,7 @@ $("agg-tutte").onclick = () => {
   // Tutti gli ingressi DeckLink del computer (Andrea, 17 novembre 2026): prima quelli che la mappa lega a un'aux,
   // nell'ordine delle aux, poi gli altri nell'ordine delle schede. Il limite delle tracce possibili vale sempre.
   const chiave = d => d.aux > 0 ? d.aux : 1000 + d.n;
-  const nuove = S.ingressi.filter(d => d.aperta && !l.some(t => t.porta === d.porta)).sort((a, b) => chiave(a) - chiave(b)).slice(0, posto);
+  const nuove = S.ingressi.filter(d => (d.aperta || d.a_riposo) && !l.some(t => t.porta === d.porta)).sort((a, b) => chiave(a) - chiave(b)).slice(0, posto);
   salvaTracce([...l, ...nuove.map(d => ({ porta:d.porta, nome:"", armata:true }))]);
 };
 
@@ -1203,12 +1204,12 @@ function pagine() {
   // --- l'elenco degli ingressi, in Setup: tutte le porte della macchina, con quelle che hanno una traccia
   if (paginaOra === "set") {
     const lista = listaTracce();
-    $("tab-conta").textContent = S.ingressi.length + " on this computer · " + lista.length + " with a track";
+    $("tab-conta").textContent = S.ingressi.length + " on this computer · " + S.ingressi.filter(d => d.aperta).length + " open · " + lista.length + " with a track";
     const h = "<tr><th>#</th><th>Capture card</th><th>Input</th><th>Connector</th><th>Signal</th><th>Aux</th><th>ATEM source</th><th>Track</th><th>Timecode</th><th>Delay</th><th>Record</th></tr>" +
       S.ingressi.map((d, k) => {
         const sch = schedaEIngresso(d.porta), tr = lista.find(x => x.porta === d.porta), r = righe.find(x => x.d && x.d.porta === d.porta);
         return `<tr><td class="d">${k + 1}</td><td><b>${html(sch[0])}</b></td><td>${html(sch[1] || "—")}</td><td class="d">${html(d.connettore)}</td>
-          <td>${!d.aperta ? `<span class="male">${html(d.errore || "not open")}</span>` : !d.segnale ? '<span class="attento">no signal</span>' : html(d.formato || "")}</td>
+          <td>${d.a_riposo ? '<span class="tenue">closed, no track</span>' : !d.aperta ? `<span class="male">${html(d.errore || "not open")}</span>` : !d.segnale ? '<span class="attento">no signal</span>' : html(d.formato || "")}</td>
           <td>${d.aux > 0 ? "AUX " + d.aux : "—"}</td><td>${d.nome_sorgente ? html(d.nome_sorgente) : '<span class="tenue">' + (d.aux > 0 ? "—" : "not in the input map") + "</span>"}</td>
           <td>${tr ? html(r ? r.input.value : tr.nome || nomeBase(d)) + '<span class="tenue">.mov</span>' : '<span class="tenue">no track</span>'}</td>
           <td>${!d.aperta || !d.segnale ? "—" : d.tc_dal_segnale ? "from signal" : "estimated"}</td><td class="cella-rit" data-n="${r ? righe.indexOf(r) : -1}">${r ? "" : (d.ritardo || 0) + " f"}</td>
@@ -1690,7 +1691,7 @@ function impostazioniInPagina() {
   $("modo").innerHTML = html(MODO + (CAD.drop ? " drop-frame" : "")) + `<em>${html(fonte)}</em>`;
   $("modo").classList.toggle("male", F.atem_registrabile === false);
   if (F.atem_registrabile === false) $("modo").innerHTML = `ATEM format not recordable<em>720p, 8K and SD are not recorded</em>`;
-  [["mbit", i.mbit], ["audio", i.audio], ["resolve", String(i.resolve)], ["atem", i.atem], ["hyperdeck", i.hyperdeck]].forEach(([id, v]) => {
+  [["mbit", i.mbit], ["audio", i.audio], ["resolve", String(i.resolve)], ["solo_tracce", String(i.solo_tracce === true)], ["atem", i.atem], ["hyperdeck", i.hyperdeck]].forEach(([id, v]) => {
     const e = $(id);
     if (document.activeElement !== e && v !== undefined && e.value !== String(v)) e.value = String(v);
   });
@@ -1851,7 +1852,7 @@ function disegnaForma(r, t0, t1) {
 // margine, come il semaforo; le aux contano solo se l'ATEM è stato letto; lo spazio solo con una durata prevista.
 function tracceMassime(per) {
   const voci = [];
-  const ingressi = (S.ingressi || []).filter(d => d.aperta).length;
+  const ingressi = (S.ingressi || []).filter(d => d.aperta || d.a_riposo).length;
   if (ingressi) voci.push(["inputs", ingressi, false]);
   if (S.aux_atem > 0) voci.push(["aux", S.aux_atem, false]);
   const prova = A && A.prova && A.prova.codec ? A.prova.codec.find(c => c.mbit === codecDiProva(MODO, imp().mbit)) : null;
@@ -2114,7 +2115,7 @@ async function cambia(chiave, valore) {
   if (j.errore) avviso(j.errore);
   if (j.impostazioni && S) S.impostazioni = j.impostazioni;
 }
-["audio", "resolve"].forEach(id => $(id).onchange = () => cambia(id, $(id).value));
+["audio", "resolve", "solo_tracce"].forEach(id => $(id).onchange = () => cambia(id, $(id).value));
 $("mbit").onchange = () => cambia("mbit", $("mbit").value);
 ["atem", "hyperdeck"].forEach(id => $(id).addEventListener("change", () => cambia(id, $(id).value.trim())));
 $("limite").onchange = () => scrivi("limite", $("limite").value);
