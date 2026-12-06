@@ -15,7 +15,7 @@ struct Impostazioni {
     // un telaio Thunderbolt, collegamento a 4 corsie e 5 GT/s, otto ingressi 1080p59,94 aperti in anteprima sono
     // circa 2,0 GB/s e il collegamento ne porta 1,5: ogni porta riceveva 47 fotogrammi al secondo, anche da ferma.
     // Con sei porte aperte 59,76, con sette 50,23, con otto 47,73. Spento resta tutto com'era: tutte le porte aperte.
-    bool solo_tracce = false;
+    bool solo_con_traccia = false;
     bool ha_traccia(const std::string& porta) const;   // la porta è in «tracce», armata o esclusa col tasto R
     std::string atem, hyperdeck;       // indirizzi; vuoti se non ci sono
     int porta = 8811;

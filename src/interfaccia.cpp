@@ -84,7 +84,7 @@ struct App {
     std::vector<const Porta*> porte_ingresso;         // una riga della pagina per ognuna
     std::vector<std::unique_ptr<Ingresso>> ingressi;  // uno per porta d'ingresso
     std::vector<std::string> errori_porte;            // vuoto se la porta è aperta
-    std::vector<char> a_riposo;                       // 1 se la porta è chiusa perché non ha una traccia («solo_tracce»)
+    std::vector<char> a_riposo;                       // 1 se la porta è chiusa perché non ha una traccia («solo_con_traccia»)
     std::string modo_aperto;
     int audio_aperto = -1;
     std::unique_ptr<Marcatore> marcatore;
@@ -136,11 +136,11 @@ static void cura_ascolto(App& a) {
     if (!a.ascolto.avvia(a.imp.atem, "", e, file_atem_vivo())) std::printf("⚠ ATEM listening: %s\n", e.c_str());
 }
 
-// Con «solo_tracce» si apre una porta solo se ha una traccia. Senza nessuna traccia si aprono tutte:
+// Con «solo_con_traccia» si apre una porta solo se ha una traccia. Senza nessuna traccia si aprono tutte:
 // se no non ci sarebbe niente da guardare per scegliere.
 static const char* const PORTA_A_RIPOSO = "closed: no track on this input";
 static bool da_aprire(const App& a, size_t k) {
-    return !a.imp.solo_tracce || a.imp.tracce.empty() || a.imp.ha_traccia(a.ingressi[k]->nome());
+    return !a.imp.solo_con_traccia || a.imp.tracce.empty() || a.imp.ha_traccia(a.ingressi[k]->nome());
 }
 
 // Le porte d'ingresso aperte in anteprima col formato e l'audio delle impostazioni. Si riaprono
@@ -180,7 +180,7 @@ void apri_porte(App& a) {
     std::printf("%zu of %zu inputs open in preview, %s, audio %d channels\n", aperte, a.ingressi.size(), a.imp.modo.c_str(), a.imp.audio);
 }
 
-// Dopo un cambio delle tracce o di «solo_tracce», a registratore fermo: si apre e si chiude solo quello che
+// Dopo un cambio delle tracce o di «solo_con_traccia», a registratore fermo: si apre e si chiude solo quello che
 // cambia. Le altre porte restano come sono e la loro anteprima non salta.
 void adegua_porte(App& a) {
     if (a.ingressi.empty() || a.modo_aperto.empty()) return;

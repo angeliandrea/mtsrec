@@ -613,7 +613,7 @@ table.elenco { border-collapse:collapse; width:100%; font-size:12.5px; }
         <label>Expected duration</label><select id="limite"><option value="0">until STOP</option><option value="2">2 hours</option><option value="3">3 hours</option><option value="4">4 hours</option><option value="6">6 hours</option></select>
         <label>Broadcast WAV</label><div class="fisso">yes<em>always alongside the MOV files</em></div>
         <label>Resolve project</label><select id="resolve"><option value="true">yes, when recording ends</option><option value="false">no</option></select>
-        <label>Inputs</label><select id="solo_tracce" title="Every open input sends its frames to the computer, with or without a track. On a card in a Thunderbolt chassis or in a slot with few lanes, eight inputs at 1080p59.94 can be more than the link carries, and every input loses frames. With this choice the inputs without a track stay closed."><option value="false">all open</option><option value="true">open only the inputs with a track</option></select>
+        <label>Inputs</label><select id="solo_con_traccia" title="Every open input sends its frames to the computer, with or without a track. On a card in a Thunderbolt chassis or in a slot with few lanes, eight inputs at 1080p59.94 can be more than the link carries, and every input loses frames. With this choice the inputs without a track stay closed."><option value="false">all open</option><option value="true">open only the inputs with a track</option></select>
         <label>ATEM</label><div class="con-tasto"><input type="text" id="atem" placeholder="none"><button class="piccolo" id="leggi-nomi" title="Reads the names of the sources on the aux outputs from the ATEM again">Names</button></div>
         <label>HyperDeck</label><input type="text" id="hyperdeck" placeholder="none">
         <label>Delays</label><div class="con-tasto"><div class="fisso" id="rit-info" title="Each input's delay is set in the Inputs table below, in frames">tick “meas.” in the Inputs table</div><button class="piccolo" id="misura-ritardi" title="Cuts between bars and black on the ATEM program to measure the delay of the ticked inputs: off air only">Measure</button></div>
@@ -1691,7 +1691,7 @@ function impostazioniInPagina() {
   $("modo").innerHTML = html(MODO + (CAD.drop ? " drop-frame" : "")) + `<em>${html(fonte)}</em>`;
   $("modo").classList.toggle("male", F.atem_registrabile === false);
   if (F.atem_registrabile === false) $("modo").innerHTML = `ATEM format not recordable<em>720p, 8K and SD are not recorded</em>`;
-  [["mbit", i.mbit], ["audio", i.audio], ["resolve", String(i.resolve)], ["solo_tracce", String(i.solo_tracce === true)], ["atem", i.atem], ["hyperdeck", i.hyperdeck]].forEach(([id, v]) => {
+  [["mbit", i.mbit], ["audio", i.audio], ["resolve", String(i.resolve)], ["solo_con_traccia", String(i.solo_con_traccia === true)], ["atem", i.atem], ["hyperdeck", i.hyperdeck]].forEach(([id, v]) => {
     const e = $(id);
     if (document.activeElement !== e && v !== undefined && e.value !== String(v)) e.value = String(v);
   });
@@ -2115,7 +2115,7 @@ async function cambia(chiave, valore) {
   if (j.errore) avviso(j.errore);
   if (j.impostazioni && S) S.impostazioni = j.impostazioni;
 }
-["audio", "resolve", "solo_tracce"].forEach(id => $(id).onchange = () => cambia(id, $(id).value));
+["audio", "resolve", "solo_con_traccia"].forEach(id => $(id).onchange = () => cambia(id, $(id).value));
 $("mbit").onchange = () => cambia("mbit", $("mbit").value);
 ["atem", "hyperdeck"].forEach(id => $(id).addEventListener("change", () => cambia(id, $(id).value.trim())));
 $("limite").onchange = () => scrivi("limite", $("limite").value);
