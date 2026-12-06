@@ -11,6 +11,12 @@ struct Impostazioni {
     int mbit = 185;                    // DNxHD 185, 120, 36 in HD; DNxHR 728, 481, 149 in UHD
     int audio = 2;                     // canali dall'SDI: 2, 8 o 16, mai meno di 2
     bool resolve = true;               // a fine registrazione si crea il progetto Resolve
+    // Si aprono solo le porte che hanno una traccia (rapporto di un tester, 5 dicembre 2026): con una Quad 2 in
+    // un telaio Thunderbolt, collegamento a 4 corsie e 5 GT/s, otto ingressi 1080p59,94 aperti in anteprima sono
+    // circa 2,0 GB/s e il collegamento ne porta 1,5: ogni porta riceveva 47 fotogrammi al secondo, anche da ferma.
+    // Con sei porte aperte 59,76, con sette 50,23, con otto 47,73. Spento resta tutto com'era: tutte le porte aperte.
+    bool solo_con_traccia = false;
+    bool ha_traccia(const std::string& porta) const;   // la porta è in «tracce», armata o esclusa col tasto R
     std::string atem, hyperdeck;       // indirizzi; vuoti se non ci sono
     int porta = 8811;
     // Il ritardo di ogni porta in fotogrammi, «nome della porta=N|…»: quanto arriva tardi il segnale

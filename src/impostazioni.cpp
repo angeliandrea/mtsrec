@@ -27,6 +27,7 @@ void Impostazioni::da_json(const std::string& j) {
     mbit = codec_per(modo, std::atoi(json_valore(j, "mbit").c_str()));
     if (const int v = std::atoi(json_valore(j, "audio").c_str()); v == 2 || v == 8 || v == 16) audio = v;
     resolve = json_valore(j, "resolve") != "false";
+    solo_con_traccia = json_valore(j, "solo_con_traccia") == "true";
     atem = json_valore(j, "atem");
     hyperdeck = json_valore(j, "hyperdeck");
     if (const int v = std::atoi(json_valore(j, "porta").c_str()); v > 0 && v < 65536) porta = v;
@@ -34,6 +35,17 @@ void Impostazioni::da_json(const std::string& j) {
     tracce = json_valore(j, "tracce");
     setup = json_valore(j, "setup");
     abbinamenti_hd = json_valore(j, "abbinamenti_hd");
+}
+
+bool Impostazioni::ha_traccia(const std::string& p) const {
+    for (size_t a = 0; a < tracce.size();) {
+        const size_t b = std::min(tracce.find('|', a), tracce.size());
+        std::string voce = tracce.substr(a, b - a);
+        a = b + 1;
+        if (!voce.empty() && voce[0] == '-') voce.erase(0, 1);
+        if (voce.substr(0, voce.find('=')) == p) return true;
+    }
+    return false;
 }
 
 int Impostazioni::ritardo(const std::string& p) const {
@@ -58,6 +70,7 @@ std::string Impostazioni::json() const {
     return "{\n  \"cartella\": " + json_testo(cartella) + ",\n  \"nome\": " + json_testo(nome) +
            ",\n  \"modo\": " + json_testo(modo) + ",\n  \"mbit\": " + std::to_string(mbit) +
            ",\n  \"audio\": " + std::to_string(audio) + ",\n  \"resolve\": " + json_si(resolve) +
+           ",\n  \"solo_con_traccia\": " + json_si(solo_con_traccia) +
            ",\n  \"atem\": " + json_testo(atem) + ",\n  \"hyperdeck\": " + json_testo(hyperdeck) +
            ",\n  \"porta\": " + std::to_string(porta) +
            ",\n  \"ritardi\": " + json_testo(ritardi) +
@@ -106,6 +119,9 @@ void Impostazioni::da_query(const std::string& query, std::string& errore) {
         if (v == 2 || v == 8 || v == 16) audio = v; else errore += "audio: 2, 8 or 16 channels, never less than 2. ";
     }
     if (c_e("resolve")) resolve = parametro_query(query, "resolve") != "false";
+    // Il nome non deve finire come un'altra chiave: c_e cerca «chiave=» dentro la query, e con «solo_tracce=»
+    // trovava anche «tracce=» e svuotava le tracce (prima prova, 5 dicembre 2026).
+    if (c_e("solo_con_traccia")) solo_con_traccia = parametro_query(query, "solo_con_traccia") == "true";
     if (c_e("atem")) {
         const std::string v = parametro_query(query, "atem");
         if (ip_valido(v)) atem = v; else errore += "invalid ATEM address. ";

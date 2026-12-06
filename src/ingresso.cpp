@@ -210,6 +210,11 @@ void Ingresso::ferma() {
         if (audio_) { inp_->DisableAudioInput(); audio_ = false; canali_ = 0; }
         inp_->DisableVideoInput();
         aperto_ = false;
+        // Una porta chiusa non dice più che formato arriva: se no quello visto prima contava ancora
+        // nella scelta del formato dal segnale (porte chiuse perché senza traccia, 5 dicembre 2026).
+        std::lock_guard<std::mutex> l(m_formato_);
+        formato_.clear();
+        segnale_.store(false);
     }
 }
 
