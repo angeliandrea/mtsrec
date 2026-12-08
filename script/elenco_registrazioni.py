@@ -157,7 +157,8 @@ def una(d):
     progetto, testo = "none", ""
     try:
         p = json.loads((d / "progetto.json").read_text(encoding="utf-8"))
-        progetto, testo = ("built" if p.get("ok") else "failed"), p.get("testo", "")
+        if p.get("resolve") is not False:   # False: allo STOP solo i file per il montaggio, niente Resolve (9.104)
+            progetto, testo = ("built" if p.get("ok") else "failed"), p.get("testo", "")
     except (OSError, ValueError):
         if any(e.suffix.lower() == ".drp" for e in d.iterdir() if e.is_file()):
             progetto = "built"

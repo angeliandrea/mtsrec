@@ -5,7 +5,7 @@
 <title>Multicam Timecode Sync Recorder User Manual</title>
 <style>
 @page { size: A4; margin: 16mm 17mm 18mm 17mm;
-  @bottom-left { content: "Multicam Timecode Sync Recorder {{VERSIONE}} · User Manual rev 10"; font: 8pt "Segoe UI", sans-serif; color: #888; }
+  @bottom-left { content: "Multicam Timecode Sync Recorder {{VERSIONE}} · User Manual rev 11"; font: 8pt "Segoe UI", sans-serif; color: #888; }
   @bottom-right { content: counter(page) " / " counter(pages); font: 8pt "Segoe UI", sans-serif; color: #888; } }
 @page :first { @bottom-left { content: none; } @bottom-right { content: none; } }
 * { box-sizing: border-box; }
@@ -61,7 +61,7 @@ a { color: #2f5f97; text-decoration: none; }
     <div class="sotto">ISO recording for ATEM switchers on Blackmagic DeckLink cards, with the Resolve project built at STOP</div>
   </div>
   <div class="dati">
-    <p><b>Program version {{VERSIONE}}</b> · manual revision 10 · 5 December 2026</p>
+    <p><b>Program version {{VERSIONE}}</b> · manual revision 11 · 8 December 2026</p>
     <p>This is a beta version, free of charge and provided as is, without any warranty. Never use it as the only recorder of a show you cannot repeat: always keep another recording running.</p>
     <p>ATEM, DeckLink, HyperDeck, Desktop Video, DaVinci Resolve and Blackmagic Design are trademarks of Blackmagic Design Pty Ltd. Premiere Pro is a trademark of Adobe. Multicam Timecode Sync Recorder is not affiliated with or endorsed by any of them.</p>
   </div>
@@ -190,12 +190,13 @@ python\python.exe script\mappa_porte.py --atem &lt;ATEM address&gt; --aux 9-12</
   <tr><td>Expected duration</td><td class="a">Until STOP, or a set time. Tracks possible and the status line use it to tell you whether the drive holds the whole show.</td></tr>
   <tr><td>Broadcast WAV</td><td class="a">Always written alongside the MOV files, with the same timecode.</td></tr>
   <tr><td>Resolve project</td><td class="a"><i>yes, when recording ends</i>: the Resolve project is built at STOP. <i>no</i>: only FCPXML, Premiere XML and EDL.</td></tr>
+  <tr><td>Inputs</td><td class="a"><i>all open</i>: every DeckLink input of the computer is open in preview, with or without a track. <i>open only the inputs with a track</i>: the inputs without a track stay closed, and the Inputs table says <i>closed, no track</i>. Adding a track opens its input and removing it closes it, without touching the others. With no tracks at all every input stays open, so there is something to choose from. Every open input sends its frames to the computer: on a card in a Thunderbolt chassis, or in a slot with few PCIe lanes, all the inputs together can be more than the link carries (<a href="#problemi">chapter 14</a>).</td></tr>
   <tr><td>ATEM</td><td class="a">The address of the ATEM, found by itself on the network when possible. <span class="ui">Names</span> reads the source names on the aux outputs again.</td></tr>
   <tr><td>HyperDeck</td><td class="a">The address of a HyperDeck recording the program alongside, optional: the recorder starts and stops it with REC and STOP.</td></tr>
   <tr><td>Delays</td><td class="a">The delay of each input is set in the Inputs table. <span class="ui">Measure</span> measures it: see <a href="#ritardi">chapter 9</a>.</td></tr>
   <tr><td>Input map</td><td class="a">How many inputs are linked to an ATEM aux. <span class="ui">Map</span> makes the map again: see <a href="#mappa">5.2</a>.</td></tr>
 </table>
-<p><b>Inputs</b> lists every DeckLink input of the computer: capture card, input and connector, the signal it receives, the ATEM aux output cabled to it and the source on that aux, the track that records it, where its timecode comes from, its delay and whether it is armed. The delay of each input is typed here, in frames, and <span class="ui">meas.</span> marks the input for the Measure button (<a href="#ritardi">chapter 9</a>).</p>
+<p><b>Inputs</b> lists every DeckLink input of the computer: capture card, input and connector, the signal it receives (with the frames per second in red if the input delivers fewer than its signal), the ATEM aux output cabled to it and the source on that aux, the track that records it, where its timecode comes from, its delay and whether it is armed. The delay of each input is typed here, in frames, and <span class="ui">meas.</span> marks the input for the Measure button (<a href="#ritardi">chapter 9</a>).</p>
 
 <h2 id="formato">6.3 Format and frame rate</h2>
 <p><b>The recorder records what the ATEM sends.</b> It reads the video standard from the switcher every few seconds while it is not recording, and sets itself to the same format and frame rate. There is no scaling and no frame rate conversion: they would cost processor time that belongs to the tracks. The Format field shows the result and where it comes from:</p>
@@ -231,7 +232,7 @@ python\python.exe script\mappa_porte.py --atem &lt;ATEM address&gt; --aux 9-12</
   <li><span class="ui">Stop</span> stops it. <b>Hold it for one second</b>, so that it cannot be pressed by mistake.</li>
   <li><span class="ui">Project</span> builds the Resolve project of the last recording again. If Resolve is closed it is opened.</li>
   <li><span class="ui">Start</span>, <span class="ui">Duration</span> and <span class="ui">Time left</span>: the timecode of REC, how long it has been recording, and how long the drive still holds at the current rate.</li>
-  <li><b>The status line</b> under the panel sums everything up in green, yellow or red: ready, or what to look at, such as <i>LESS THAN 2 HOURS</i> of drive left.</li>
+  <li><b>The status line</b> under the panel sums everything up in green, yellow or red: ready, or what to look at, such as <i>LESS THAN 2 HOURS</i> of drive left, or <i>INPUTS LOSING FRAMES</i> (<a href="#problemi">chapter 14</a>).</li>
 </ul>
 
 <h2 id="risorse">6.5 Record: Resources, System and Session</h2>
@@ -412,6 +413,7 @@ python\python.exe script\mappa_porte.py --atem &lt;ATEM address&gt; --aux 9-12</
   <tr><td class="a">Format says <i>ATEM format not recordable</i></td><td class="a">The ATEM works in 720p, 8K or SD. Set it to one of the formats of <a href="#formato">6.3</a>.</td></tr>
   <tr><td class="a">Format says <i>waiting for the ATEM or a signal</i></td><td class="a">Check the ATEM address in Setup and the network, or the cables to the inputs.</td></tr>
   <tr><td class="a">A track says the input does not capture UHD</td><td class="a">That input is 3G-SDI: use a 12G-SDI or HDMI 2.0 input, or record in HD.</td></tr>
+  <tr><td class="a">The status line says <i>INPUTS LOSING FRAMES</i></td><td class="a">Every 3 seconds the recorder counts the frames each open input delivers. Fewer than the signal means that the link between the DeckLink cards and the computer carries less than the open inputs send, and a recording would fill the missing frames. It happens with a card in a Thunderbolt chassis: eight inputs at 1080p59.94 send about 2 GB/s. In Setup set <i>Inputs</i> to <i>open only the inputs with a track</i>. If it is already set: fewer tracks, or the card in a slot with more PCIe lanes.</td></tr>
   <tr><td class="a">Dropped frames in Review after STOP</td><td class="a">Fewer tracks, a lighter codec, or a faster drive. Compare with <i>Tracks possible</i> and the margins in Resources.</td></tr>
   <tr><td class="a">The Resolve project is not built</td><td class="a">Check that Resolve Studio is installed and that <i>External scripting using</i> is <i>Local</i>. Then select the recording in Review and press <span class="ui">Build project again</span>. The FCPXML, Premiere XML and EDL are written anyway.</td></tr>
   <tr><td class="a">An angle is out of sync in the multicam</td><td class="a">That input has a delay: measure it with <span class="ui">Measure</span> or type it in the Inputs table of Setup, then record again.</td></tr>

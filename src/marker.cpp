@@ -71,6 +71,10 @@ std::string parametro_query(const std::string& query, const std::string& nome) {
     return {};
 }
 
+bool ha_parametro(const std::string& query, const std::string& nome) {
+    return ("&" + query).find("&" + nome + "=") != std::string::npos;
+}
+
 Marcatore::Marcatore(const std::string& percorso_csv, std::function<Cadenza()> cadenza, std::function<int()> adesso)
     : cadenza_(std::move(cadenza)) {
     registra_in(percorso_csv, std::move(adesso));

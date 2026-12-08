@@ -129,7 +129,8 @@ class Atem:
 
 def leggi(percorso):
     with urllib.request.urlopen(PAGINA + percorso, timeout=3) as r:
-        return json.loads(r.read().decode("utf-8"))
+        # «replace»: un byte non valido in un nome non deve fermare la mappa (sezione 9.104)
+        return json.loads(r.read().decode("utf-8", "replace"))
 
 
 # Gli indici delle porte per /misura: in anteprima tutte in fila, nel registratore il loro «n».

@@ -15,6 +15,10 @@ from mappa_porte import Atem
 
 
 def main():
+    # In UTF-8 come gli altri script: in una pipe il Python del pacchetto scriverebbe nella codifica di Windows,
+    # e un nome con la «Ł» diventava il byte A3 in cp1250 (la mappa si fermava) o un errore in cp1252
+    # (i file perdevano il nome della sorgente). Rapporto di un tester, 8 dicembre 2026, sezione 9.104.
+    sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--atem", required=True)
     a = ap.parse_args()

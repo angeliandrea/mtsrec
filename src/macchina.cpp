@@ -883,7 +883,14 @@ void Analisi::lavora(std::string atem, std::string hyperdeck, int porta) {
                                                                   "Copy the whole recorder folder again"}});
     const bool resolve = esiste(largo(std::string(std::getenv("PROGRAMDATA") ? std::getenv("PROGRAMDATA") : "C:\\ProgramData") +
                                       "\\Blackmagic Design\\DaVinci Resolve\\Support\\Developer\\Scripting\\Modules\\DaVinciResolveScript.py"));
-    if (!resolve)
+    // Resolve.exe c'è ma il modulo di scripting no: prima diceva «not installed» (tester, 8 dicembre 2026, 9.104).
+    const bool resolve_exe = esiste(largo(std::string(std::getenv("ProgramFiles") ? std::getenv("ProgramFiles") : "C:\\Program Files") +
+                                          "\\Blackmagic Design\\DaVinci Resolve\\Resolve.exe"));
+    if (!resolve && resolve_exe)
+        fare.push_back({"info", "DaVinci Resolve found, but not its scripting module",
+                        {"The Resolve project at end of recording is not built here",
+                         "The FCPXML, the Premiere XML and the EDL are written anyway: import one of them in Resolve"}});
+    else if (!resolve)
         fare.push_back({"info", "DaVinci Resolve is not installed on this machine",
                         {"The Resolve project at end of recording is not built here",
                          "The recording folder contains everything: the project can be built later on another machine"}});

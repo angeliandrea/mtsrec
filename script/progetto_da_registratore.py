@@ -316,13 +316,18 @@ def tagli_finti(camere, ogni_secondi):
 SCRITTI = []          # i file per il montaggio già scritti: se poi Resolve non va, l'esito lo dice
 
 
-def scrivi_esito(cartella, ok, testo):
-    """progetto.json, che il registratore legge per la pagina. Una riga, testo senza virgolette doppie."""
+def scrivi_esito(cartella, ok, testo, resolve=True):
+    """progetto.json, che il registratore legge per la pagina. Una riga, testo senza virgolette doppie.
+    resolve=False: solo i file per il montaggio, senza progetto Resolve (allo STOP con l'opzione spenta, 9.104):
+    Review non deve dire «Built»."""
     testo = " ".join(str(testo).replace('"', "'").split())
+    esito = {"ok": ok, "testo": testo}
+    if not resolve:
+        esito["resolve"] = False
     try:
         # prima un file a parte e poi lo scambio: il registratore non deve mai leggerlo a metà
         tmp = cartella / "progetto.json.tmp"
-        tmp.write_text(json.dumps({"ok": ok, "testo": testo}, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.write_text(json.dumps(esito, ensure_ascii=False) + "\n", encoding="utf-8")
         tmp.replace(cartella / "progetto.json")
     except OSError as e:
         print("⚠ result not written:", e)
@@ -346,7 +351,7 @@ def main():
     (cartella / "progetto.json").unlink(missing_ok=True)
     try:
         testo = crea(a, cartella)
-        scrivi_esito(cartella, True, testo)
+        scrivi_esito(cartella, True, testo, resolve=not a.senza_resolve)
         return
     except SystemExit as e:
         motivo = str(e.code) if e.code not in (None, 0) else "exited without giving a reason"

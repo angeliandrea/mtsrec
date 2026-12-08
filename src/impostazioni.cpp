@@ -27,6 +27,7 @@ void Impostazioni::da_json(const std::string& j) {
     mbit = codec_per(modo, std::atoi(json_valore(j, "mbit").c_str()));
     if (const int v = std::atoi(json_valore(j, "audio").c_str()); v == 2 || v == 8 || v == 16) audio = v;
     resolve = json_valore(j, "resolve") != "false";
+    solo_tracce = json_valore(j, "solo_tracce") == "true";
     atem = json_valore(j, "atem");
     hyperdeck = json_valore(j, "hyperdeck");
     if (const int v = std::atoi(json_valore(j, "porta").c_str()); v > 0 && v < 65536) porta = v;
@@ -34,6 +35,17 @@ void Impostazioni::da_json(const std::string& j) {
     tracce = json_valore(j, "tracce");
     setup = json_valore(j, "setup");
     abbinamenti_hd = json_valore(j, "abbinamenti_hd");
+}
+
+bool Impostazioni::ha_traccia(const std::string& p) const {
+    for (size_t a = 0; a < tracce.size();) {
+        const size_t b = std::min(tracce.find('|', a), tracce.size());
+        std::string voce = tracce.substr(a, b - a);
+        a = b + 1;
+        if (!voce.empty() && voce[0] == '-') voce.erase(0, 1);
+        if (voce.substr(0, voce.find('=')) == p) return true;
+    }
+    return false;
 }
 
 int Impostazioni::ritardo(const std::string& p) const {
@@ -58,6 +70,7 @@ std::string Impostazioni::json() const {
     return "{\n  \"cartella\": " + json_testo(cartella) + ",\n  \"nome\": " + json_testo(nome) +
            ",\n  \"modo\": " + json_testo(modo) + ",\n  \"mbit\": " + std::to_string(mbit) +
            ",\n  \"audio\": " + std::to_string(audio) + ",\n  \"resolve\": " + json_si(resolve) +
+           ",\n  \"solo_tracce\": " + json_si(solo_tracce) +
            ",\n  \"atem\": " + json_testo(atem) + ",\n  \"hyperdeck\": " + json_testo(hyperdeck) +
            ",\n  \"porta\": " + std::to_string(porta) +
            ",\n  \"ritardi\": " + json_testo(ritardi) +
@@ -84,7 +97,9 @@ static bool ip_valido(const std::string& s) {
 }
 
 void Impostazioni::da_query(const std::string& query, std::string& errore) {
-    auto c_e = [&](const char* k) { return query.find(std::string(k) + "=") != std::string::npos; };
+    // La chiave va presa intera: «solo_tracce=» contiene «tracce=», e con la ricerca semplice
+    // una richiesta che cambiava solo l'opzione svuotava l'elenco delle tracce (trovato da un tester, 5 dicembre 2026).
+    auto c_e = [&](const char* k) { return ha_parametro(query, k); };
     if (c_e("cartella")) cartella = parametro_query(query, "cartella");
     if (c_e("nome")) {
         const std::string v = parametro_query(query, "nome");
@@ -99,13 +114,22 @@ void Impostazioni::da_query(const std::string& query, std::string& errore) {
     if (c_e("mbit")) {
         const int v = std::atoi(parametro_query(query, "mbit").c_str());
         if (codec_valido(modo, v)) mbit = v;
-        else errore += uhd(modo) ? "UHD: DNxHR HQ, SQ or LB. " : "HD: DNxHD 185, 120 or 36. ";
+        else {
+            // I valori del formato in uso: prima diceva sempre 185, 120 e 36, anche a 59,94 dove valgono
+            // 440, 290 e 90 (un tester, 7 dicembre 2026, sezione 9.104).
+            const std::vector<int> c = codec_del_formato(modo);
+            std::string scelte;
+            for (size_t i = 0; i < c.size(); ++i)
+                scelte += (i ? (i + 1 == c.size() ? " or " : ", ") : "") + std::to_string(c[i]) + " (" + nome_codec(c[i]) + ")";
+            errore += "mbit at " + modo + ": " + scelte + ". ";
+        }
     }
     if (c_e("audio")) {
         const int v = std::atoi(parametro_query(query, "audio").c_str());
         if (v == 2 || v == 8 || v == 16) audio = v; else errore += "audio: 2, 8 or 16 channels, never less than 2. ";
     }
     if (c_e("resolve")) resolve = parametro_query(query, "resolve") != "false";
+    if (c_e("solo_tracce")) solo_tracce = parametro_query(query, "solo_tracce") == "true";
     if (c_e("atem")) {
         const std::string v = parametro_query(query, "atem");
         if (ip_valido(v)) atem = v; else errore += "invalid ATEM address. ";

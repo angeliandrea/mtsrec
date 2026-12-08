@@ -69,3 +69,5 @@ std::string colore_resolve(const std::string& nome);
 
 // Il valore di un parametro di una query string, già decodificato; vuoto se non c'è.
 std::string parametro_query(const std::string& query, const std::string& nome);
+// Vero se la chiave c'è, presa intera: «solo_tracce=» non vale come «tracce=».
+bool ha_parametro(const std::string& query, const std::string& nome);
