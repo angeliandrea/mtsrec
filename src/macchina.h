@@ -10,6 +10,7 @@
 #include <atomic>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -17,10 +18,13 @@ struct Impostazioni;
 
 class Analisi {
 public:
-    ~Analisi();
+    ~Analisi() { ferma(); }
     // Parte in un filo suo: la pagina chiede a che punto è con json().
     void avvia(const Impostazioni& imp);
     bool in_corso() const { return in_corso_; }
+    // Lo ferma e aspetta che esca, al più qualche decimo: lo chiedono il REC, che ha bisogno di tutto il processore,
+    // e la chiusura, che prima restava appesa finché il controllo non finiva (beta 15, sezione 9.107).
+    void ferma();
     // Passi, risultati e verdetto; a controllo finito è quello salvato in macchina.json.
     std::string json() const;
     // Il verdetto dell'ultimo controllo: "pronto", "indicazioni", "garanzie", "no"; vuoto se mai fatto.
@@ -31,8 +35,9 @@ private:
     void passo(int n, const std::string& stato, const std::string& esito = "", const std::string& nota = "");
 
     mutable std::mutex m_;
-    std::atomic<bool> in_corso_{false};
+    std::atomic<bool> in_corso_{false}, basta_{false};
     std::thread filo_;
+    std::string interrotto_;           // perché il controllo non è arrivato in fondo; vuoto se ci è arrivato
     std::string passi_[10][3];         // stato, esito, nota
     std::string risultato_;            // il JSON del controllo finito
 };
@@ -52,6 +57,9 @@ std::wstring cartella_utente();
 
 // Toglie i collegamenti del vecchio setup di WinISORecorder, se il programma vecchio non c'è più (9.81).
 void togli_collegamenti_vecchi();
+
+// Il messaggio di Windows in UTF-8: message() lo dà nella code page del computer, e un accento rovinava il JSON.
+std::string messaggio(const std::error_code& ec);
 
 // La cartella dell'eseguibile, dove stanno python\, script\ e interfaccia\.
 std::wstring cartella_programma();
@@ -73,6 +81,6 @@ double velocita_misurata(const std::string& cartella);
 
 // ATEM e HyperDeck nelle reti locali di questa macchina, cercati quando l'indirizzo non è scritto:
 // l'ATEM col saluto UDP sulla 9910, che non cambia niente nel mixer, l'HyperDeck con la porta TCP 9993.
-// Due o tre secondi. Solo reti fino a /22.
+// Due o tre secondi. Solo reti fino a /22. smetti: se diventa vero torna subito con quello che ha trovato.
 struct Apparecchi { std::vector<std::string> atem, hyperdeck; };
-Apparecchi cerca_apparecchi();
+Apparecchi cerca_apparecchi(const std::atomic<bool>* smetti = nullptr);

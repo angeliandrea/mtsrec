@@ -78,6 +78,7 @@ public:
         IDeckLinkAudioInputPacket* audio) override;
 
 private:
+    void arrivato(IDeckLinkVideoInputFrame* f, IDeckLinkAudioInputPacket* pacchetto);
     IDeckLink* scheda_;
     IDeckLinkInput* inp_ = nullptr;
     std::string nome_;

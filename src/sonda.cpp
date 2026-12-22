@@ -2,7 +2,7 @@
 // su una riga. Prende il posto di ffprobe.exe, che non è firmato e che Smart App Control di Windows 11
 // bloccherebbe (sezione 9.81): lo usa script\progetto_da_registratore.py per costruire il progetto.
 //
-//   {"timecode":"10:00:00:00","fotogrammi":1500,"audio":true}
+//   {"timecode":"10:00:00:00","fotogrammi":1500,"audio":true,"canali":2,"num":25,"den":1,"interlacciato":false}
 //
 // I fotogrammi si leggono dall'indice del file, in un attimo. Si contano i pacchetti solo se l'indice non
 // lo dice, come in un MOV a frammenti rimasto aperto: con dieci tracce da un'ora contarli sempre faceva
@@ -46,12 +46,12 @@ int sonda(const std::wstring& percorso) {
         return 1;
     }
     int video = -1;
-    bool audio = false;
+    int canali = 0;
     std::string tc;
     for (unsigned i = 0; i < fc->nb_streams; ++i) {
         const AVStream* st = fc->streams[i];
         if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO && video < 0) video = (int)i;
-        if (st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) audio = true;
+        if (st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && !canali) canali = st->codecpar->ch_layout.nb_channels;
         // Il timecode il demuxer MOV lo mette sulla traccia video, dalla traccia tmcd; come ffprobe si
         // prende il primo che c'è, video o tmcd.
         if (tc.empty())
@@ -59,6 +59,10 @@ int sonda(const std::wstring& percorso) {
     }
     if (video < 0) { std::fprintf(stderr, "no video stream in %s\n", p.c_str()); avformat_close_input(&fc); return 1; }
     if (tc.empty()) { std::fprintf(stderr, "no timecode in %s\n", p.c_str()); avformat_close_input(&fc); return 1; }
+    // la cadenza e i campi: servono agli script quando registrazione.json manca o è rovinato (sezione 9.107)
+    const AVStream* sv = fc->streams[video];
+    const AVRational cad = sv->r_frame_rate.num ? sv->r_frame_rate : sv->avg_frame_rate;
+    const bool interlacciato = sv->codecpar->field_order != AV_FIELD_PROGRESSIVE && sv->codecpar->field_order != AV_FIELD_UNKNOWN;
     int64_t fotogrammi = fc->streams[video]->nb_frames;
     if (fotogrammi <= 0) {
         fotogrammi = 0;
@@ -70,7 +74,8 @@ int sonda(const std::wstring& percorso) {
         av_packet_free(&pk);
     }
     avformat_close_input(&fc);
-    std::printf("{\"timecode\":%s,\"fotogrammi\":%lld,\"audio\":%s}\n", json_testo(tc).c_str(),
-                (long long)fotogrammi, audio ? "true" : "false");
+    std::printf("{\"timecode\":%s,\"fotogrammi\":%lld,\"audio\":%s,\"canali\":%d,\"num\":%d,\"den\":%d,\"interlacciato\":%s}\n",
+                json_testo(tc).c_str(), (long long)fotogrammi, canali ? "true" : "false", canali, cad.num, cad.den,
+                interlacciato ? "true" : "false");
     return 0;
 }

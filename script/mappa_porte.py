@@ -20,10 +20,12 @@ La mappa va in %USERPROFILE%\\mtsrec\\porte.json: il registratore la copia in og
 di registrazione, e progetto_da_registratore.py ci ricava quale ingresso dell'ATEM registra ogni
 traccia, insieme alle sorgenti delle aux che l'ATEM manda all'aggancio e che stanno in atem.jsonl.
 """
-import argparse, datetime, json, os, socket, struct, subprocess, sys, threading, time, urllib.request
+import argparse, datetime, json, os, struct, subprocess, sys, threading, time, urllib.request
 from pathlib import Path
 
-PORTA_ATEM = 9910
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # il Python del pacchetto non guarda la cartella dello script
+from sessione_atem import Fermato, Sessione
+
 NERO, BARRE = 0, 1000
 # Nel pacchetto il registratore sta nella cartella sopra gli script; qui, in quella di compilazione.
 ESEGUIBILE = next((p for p in (Path(__file__).resolve().parent.parent / "mtsrec.exe",
@@ -41,90 +43,28 @@ ATTESA_ATEM = 5
 FERMA = None
 
 
-class Fermato(Exception):
-    pass
-
-
 def fermato():
     return bool(FERMA) and os.path.exists(FERMA)
 
 
-def pacchetto(flag, sessione, ack=0, id_locale=0, dati=b""):
-    return struct.pack(">HHHHHH", (flag << 11) | (12 + len(dati)), sessione, ack, 0, 0, id_locale) + dati
-
-
-def comando(nome, dati):
-    return struct.pack(">HH", 8 + len(dati), 0) + nome.encode("ascii") + dati
-
-
-class Atem:
-    """Una sessione che resta aperta: conferma tutto quello che arriva, tiene aggiornate aux e nomi
-    e manda i comandi uno alla volta aspettando la conferma. Formato dei comandi di atem-connection."""
+class Atem(Sessione):
+    """La sessione che tiene aggiornate aux e nomi (sessione_atem.py). Formato dei comandi di atem-connection."""
 
     def __init__(self, ip, fermabile=True):
         """fermabile: l'aggancio si interrompe se il registratore chiede di fermare. La sessione di verifica
         dopo il ripristino no: deve leggere l'ATEM anche quando lo script si sta fermando."""
-        self.ip, self.aux, self.nomi = ip, {}, {}
-        self.sessione, self.pronto, self.confermati, self.id = None, threading.Event(), set(), 0
-        self.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.s.settimeout(0.2)
-        self.basta = False
-        self.s.sendto(pacchetto(0x02, 0x53AB, dati=bytes([1, 0, 0, 0, 0, 0, 0, 0])), (ip, PORTA_ATEM))
-        threading.Thread(target=self._ascolta, daemon=True).start()
-        t = time.time()
-        while not self.pronto.wait(0.1):
-            if fermabile and fermato():
-                self.chiudi()
-                raise Fermato("stopped before the ATEM answered: nothing was changed")
-            if time.time() - t > ATTESA_ATEM:
-                self.chiudi()
-                raise RuntimeError(f"the ATEM at {ip} did not answer within {ATTESA_ATEM} s: check that it is on and on the network")
+        self.aux, self.nomi = {}, {}
+        super().__init__(ip, ATTESA_ATEM, fermato if fermabile else None)
 
-    def _ascolta(self):
-        while not self.basta:
-            try:
-                d, _ = self.s.recvfrom(65535)
-            except (socket.timeout, OSError):
-                continue
-            flag, sess = d[0] >> 3, struct.unpack(">H", d[2:4])[0]
-            if flag & 0x02:                                   # risposta all'aggancio
-                self.s.sendto(pacchetto(0x10, sess, 0), (self.ip, PORTA_ATEM))
-                continue
-            self.sessione = sess
-            if flag & 0x01:
-                self.s.sendto(pacchetto(0x10, sess, struct.unpack(">H", d[10:12])[0]), (self.ip, PORTA_ATEM))
-            if flag & 0x10:
-                self.confermati.add(struct.unpack(">H", d[4:6])[0])
-            lunghezza, i = struct.unpack(">H", d[0:2])[0] & 0x07FF, 12
-            while i + 8 <= lunghezza:
-                n = struct.unpack(">H", d[i:i + 2])[0]
-                if n < 8:
-                    break
-                nome, b = d[i + 4:i + 8].decode("ascii", "replace"), d[i + 8:i + n]
-                if nome == "AuxS":
-                    self.aux[b[0] + 1] = struct.unpack(">H", b[2:4])[0]
-                elif nome == "InPr":
-                    self.nomi[struct.unpack(">H", b[0:2])[0]] = b[2:22].split(b"\0")[0].decode("utf-8", "replace")
-                elif nome == "InCm":
-                    self.pronto.set()
-                i += n
+    def _comando(self, nome, b):
+        if nome == "AuxS":
+            self.aux[b[0] + 1] = struct.unpack(">H", b[2:4])[0]
+        elif nome == "InPr":
+            self.nomi[struct.unpack(">H", b[0:2])[0]] = b[2:22].split(b"\0")[0].decode("utf-8", "replace")
 
     def aux_su(self, aux, sorgente, attesa=1.0):
         """Porta l'aux sulla sorgente e aspetta che l'ATEM confermi il pacchetto e lo stato nuovo."""
-        self.id += 1
-        dati = comando("CAuS", struct.pack(">BBH", 1, aux - 1, sorgente))
-        for _ in range(5):
-            self.s.sendto(pacchetto(0x01, self.sessione, 0, self.id, dati), (self.ip, PORTA_ATEM))
-            t = time.time()
-            while time.time() - t < attesa:
-                if self.id in self.confermati and self.aux.get(aux) == sorgente:
-                    return True
-                time.sleep(0.01)
-        return False
-
-    def chiudi(self):
-        self.basta = True
-        self.s.close()
+        return self.manda("CAuS", struct.pack(">BBH", 1, aux - 1, sorgente), lambda: self.aux.get(aux) == sorgente, attesa)
 
 
 def leggi(percorso):
@@ -215,6 +155,8 @@ def mappa(a):
     atem = Atem(a.atem)
     prima = dict(atem.aux)
     nome = lambda s: atem.nomi.get(s, "Black" if s == NERO else str(s))
+    # Lanciato dal registratore, quello che si stampa finisce nel registro della sessione e da lì nel rapporto di
+    # prova, che promette di non portare i nomi delle sorgenti: possono essere nomi di persone (sezione 9.107).
     da_provare = intervallo(a.aux, sorted(prima))
     print(f"ATEM {a.atem}: {len(prima)} aux, testing {da_provare[0]}-{da_provare[-1]}")
     uscita = Path(a.uscita)
@@ -268,7 +210,7 @@ def mappa(a):
             qui = [porte[k] for k in col_segnale if nero(m0[k]) and barre(m1[k])]
             for p in qui:
                 trovate.setdefault(p, []).append(aux)
-            print(f"AUX {aux:2} ({nome(prima[aux])}): {', '.join(qui) or '—'}{'' if ok else '  ⚠ no confirmation from the ATEM'}")
+            print(f"AUX {aux:2}{' (' + nome(prima[aux]) + ')' if not a.nel_registratore else ''}: {', '.join(qui) or '—'}{'' if ok else '  ⚠ no confirmation from the ATEM'}")
     finally:
         # Comunque sia andata: ogni aux toccata torna com'era, e si verifica rileggendo.
         for aux in cambiate:
@@ -322,7 +264,7 @@ def mappa(a):
     uscita.write_text(json.dumps(mappa, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"input map: {len(mappa['porte'])} inputs with their aux → {uscita}")
     for p, v in mappa["porte"].items():
-        print(f"  {p} ← AUX {v['aux']} ← {nome(prima[v['aux']])}" + ("  (no signal now: kept from the previous map)" if v.get("dalla_mappa_di_prima") else ""))
+        print(f"  {p} ← AUX {v['aux']}{' ← ' + nome(prima[v['aux']]) if not a.nel_registratore else ''}" + ("  (no signal now: kept from the previous map)" if v.get("dalla_mappa_di_prima") else ""))
     if doppie:
         print("  ⚠ inputs that responded to more than one aux, check them:", doppie)
     return {"ok": True, "rimesso": rimesso, "aux_provate": len(cambiate), "aperte": len(porte),

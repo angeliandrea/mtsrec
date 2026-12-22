@@ -12,9 +12,11 @@ diretta, e cancella il media pool (manuale ATEM Constellation, pagina 31).
     py -3.13 stato_atem.py [--ip 192.168.10.240]
     py -3.13 stato_atem.py --ip 192.168.10.240 --imposta 1080p50
 """
-import argparse, json, socket, struct, sys, time
+import argparse, json, sys
+from pathlib import Path
 
-PORTA = 9910
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # il Python del pacchetto non guarda la cartella dello script
+import sessione_atem
 
 # Il numero del formato nel comando VidM (atem-connection, enum VideoMode) → nome del registratore.
 # None: formati che l'ATEM ha e il registratore no.
@@ -30,80 +32,27 @@ VIDEO_MODE = {
 NUMERO = {v: k for k, v in VIDEO_MODE.items() if v}
 
 
-def pacchetto(flag, sessione, ack=0, id_locale=0, dati=b""):
-    return struct.pack(">HHHHHH", (flag << 11) | (12 + len(dati)), sessione, ack, 0, 0, id_locale) + dati
-
-
-def comando(nome, dati):
-    return struct.pack(">HH", 8 + len(dati), 0) + nome.encode("ascii") + dati
-
-
-class Sessione:
-    def __init__(self, ip):
-        self.ip, self.s = ip, socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.s.settimeout(0.3)
-        self.sessione, self.id, self.confermati = None, 0, set()
+class Sessione(sessione_atem.Sessione):
+    def __init__(self, ip, attesa=10.0):
         self.stato = {"video_mode": None, "modello": None, "media_pool_usati": 0, "media_pool": 0}
-        self.pronto = False
+        super().__init__(ip, attesa)
 
-    def apri(self, limite=10.0):
-        self.s.sendto(pacchetto(0x02, 0x53AB, dati=bytes([1, 0, 0, 0, 0, 0, 0, 0])), (self.ip, PORTA))
-        t = time.time()
-        while not self.pronto and time.time() - t < limite:
-            self.giro()
-        return self.pronto
-
-    def giro(self):
-        try:
-            d, _ = self.s.recvfrom(65535)
-        except (socket.timeout, OSError):
-            return
-        flag, sess = d[0] >> 3, struct.unpack(">H", d[2:4])[0]
-        if flag & 0x02:
-            if d[12] != 2:
-                raise RuntimeError(f"connection refused, code {d[12]}")
-            self.s.sendto(pacchetto(0x10, sess, 0), (self.ip, PORTA))
-            return
-        self.sessione = sess
-        if flag & 0x01:
-            self.s.sendto(pacchetto(0x10, sess, struct.unpack(">H", d[10:12])[0]), (self.ip, PORTA))
-        if flag & 0x10:
-            self.confermati.add(struct.unpack(">H", d[4:6])[0])
-        lunghezza, i = struct.unpack(">H", d[0:2])[0] & 0x07FF, 12
-        while i + 8 <= lunghezza:
-            n = struct.unpack(">H", d[i:i + 2])[0]
-            if n < 8:
-                break
-            nome, b = d[i + 4:i + 8].decode("ascii", "replace"), d[i + 8:i + n]
-            if nome == "VidM":
-                self.stato["video_mode"] = b[0]
-            elif nome == "_pin":
-                self.stato["modello"] = b[:44].split(b"\0")[0].decode("utf-8", "replace")
-            elif nome == "MPfe" and b[0] == 0:                 # un fotogramma fermo del media pool
-                self.stato["media_pool"] += 1
-                if b[4]:
-                    self.stato["media_pool_usati"] += 1
-            elif nome == "MPfe" and b[0] != 0 and b[4]:        # fotogrammi delle clip
-                self.stato["clip_usate"] = self.stato.get("clip_usate", 0) + 1
-            elif nome == "MPCS" and len(b) > 1 and b[1]:         # una clip caricata
-                self.stato["clip"] = self.stato.get("clip", 0) + 1
-            elif nome == "InCm":
-                self.pronto = True
-            i += n
+    def _comando(self, nome, b):
+        if nome == "VidM":
+            self.stato["video_mode"] = b[0]
+        elif nome == "_pin":
+            self.stato["modello"] = b[:44].split(b"\0")[0].decode("utf-8", "replace")
+        elif nome == "MPfe" and b[0] == 0:                 # un fotogramma fermo del media pool
+            self.stato["media_pool"] += 1
+            if b[4]:
+                self.stato["media_pool_usati"] += 1
+        elif nome == "MPfe" and b[0] != 0 and b[4]:        # fotogrammi delle clip
+            self.stato["clip_usate"] = self.stato.get("clip_usate", 0) + 1
+        elif nome == "MPCS" and len(b) > 1 and b[1]:         # una clip caricata
+            self.stato["clip"] = self.stato.get("clip", 0) + 1
 
     def imposta(self, numero, attesa=8.0):
-        self.id += 1
-        dati = comando("CVdM", bytes([numero, 0, 0, 0]))
-        self.s.sendto(pacchetto(0x01, self.sessione, 0, self.id, dati), (self.ip, PORTA))
-        t = time.time()
-        while time.time() - t < attesa:
-            self.giro()
-            if self.stato["video_mode"] == numero:
-                return True
-        return False
-
-    def chiudi(self):
-        self.s.close()
+        return self.manda("CVdM", bytes([numero, 0, 0, 0]), lambda: self.stato["video_mode"] == numero, attesa, prove=1)
 
 
 def main():
@@ -112,11 +61,12 @@ def main():
     ap.add_argument("--ip", default="192.168.10.240")
     ap.add_argument("--imposta", help="test only, never during a live event: sets the ATEM video standard")
     a = ap.parse_args()
-    s = Sessione(a.ip)
     try:
-        if not s.apri():
-            print(json.dumps({"ok": False, "errore": f"ATEM {a.ip} did not answer"}))
-            return 1
+        s = Sessione(a.ip)
+    except sessione_atem.NonRisponde as e:
+        print(json.dumps({"ok": False, "errore": str(e)}, ensure_ascii=False))
+        return 1
+    try:
         if a.imposta:
             if a.imposta not in NUMERO:
                 print(json.dumps({"ok": False, "errore": f"unknown format {a.imposta}"}))
@@ -128,7 +78,7 @@ def main():
         st = dict(s.stato)
         st["ok"] = True
         st["formato"] = VIDEO_MODE.get(st["video_mode"])
-        print(json.dumps(st))
+        print(json.dumps(st, ensure_ascii=False))
         return 0
     finally:
         s.chiudi()

@@ -28,8 +28,8 @@
 //   --anteprima       apre le porte senza registrare: la pagina con le finestrelle, e la misura
 //                     dell'immagine per script\mappa_porte.py. Senza --porte tutte quelle che ricevono
 //
-// Non registra mai in una cartella che ha già dei MOV. Se la cartella ha ancora il segno di una
-// registrazione cominciata e non finita, prima la ripara (sezione 9.57).
+// Non registra mai in una cartella che ha già dei MOV. Una registrazione cominciata e non finita la ripara la
+// pagina all'apertura, o --ripara (sezioni 9.57 e 9.107).
 //
 // Durante la registrazione: Invio mette un marker, «rosso applausi» e Invio un marker rosso col testo,
 // «stop» e Invio ferma. In rete: GET /marker?testo=…&colore=…&durata=… e GET /stato.
@@ -38,7 +38,10 @@
 #include <windows.h>
 #include <comdef.h>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -180,7 +183,27 @@ static int prova_cadenze() {
     return errori ? 1 : 0;
 }
 
+// Un errore che nessuno ha intercettato chiude il programma: almeno il registro della sessione dice quale, e quindi
+// anche il rapporto di prova (beta 15, sezione 9.107). Niente finestra di errore di Windows, che in una regia
+// senza nessuno davanti terrebbe il programma appeso. I MOV sono a frammenti: all'apertura si riparano.
+static void ultimo_errore(int) {
+    const char* che = "unknown error";
+    try {
+        if (const std::exception_ptr p = std::current_exception()) std::rethrow_exception(p);
+    } catch (const std::exception& e) {
+        std::printf("⚠ the recorder closes on an unexpected error: %s\n", e.what());
+        che = nullptr;
+    } catch (...) {
+    }
+    if (che) std::printf("⚠ the recorder closes on an unexpected error\n");
+    std::fflush(stdout);
+    Sleep(300);                    // il filo che scrive il registro
+    TerminateProcess(GetCurrentProcess(), 3);
+}
+
 int main(int argc, char** argv) {
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    std::signal(SIGABRT, ultimo_errore);
     SetConsoleOutputCP(CP_UTF8);
     // Senza buffer: quando l'uscita va in una pipe (mappa_porte.py, ritardi_porte.py) le righe devono
     // arrivare subito, non alla chiusura. Trovato il 15 novembre 2026: la mappa aspettava 20 s e cadeva.
@@ -262,8 +285,8 @@ int main(int argc, char** argv) {
 
     if (!da_riparare.empty()) {
         if (!fs::is_directory(fs::u8path(da_riparare))) { std::printf("folder not found: %s\n", da_riparare.c_str()); return 2; }
-        const int n = ripara_cartella(da_riparare, pc.cad);
-        std::printf(n < 0 ? "repair failed: the originals are in the \"interrotti\" folder\n"
+        const int n = ripara_cartella(da_riparare);
+        std::printf(n < 0 ? "repair not completed: the original files are still in place\n"
                           : "tracks repaired: %d, originals in the \"interrotti\" folder\n", n);
         return n < 0 ? 1 : 0;
     }
@@ -369,7 +392,6 @@ int main(int argc, char** argv) {
         comandi->marcatore = std::make_shared<Marcatore>("", [&orologio] { return orologio.cadenza(); }, [] { return -1; });
         std::vector<Ingresso*> v;
         for (auto& in : ingressi) v.push_back(in.get());
-        Registrazione reg(v, orologio, comandi->marcatore.get());
         Registrazione::Parametri par;
         par.cartella = cartella;
         par.pc = pc;
@@ -379,7 +401,8 @@ int main(int argc, char** argv) {
         par.hyperdeck = hyperdeck;
         par.forza = forza;
         std::string e;
-        if (!reg.avvia(par, e)) {
+        Registrazione reg(v, orologio, comandi->marcatore.get(), par);
+        if (!reg.avvia(e)) {
             std::printf("%s\n", e.c_str());
             esito = 1;
         } else {
@@ -421,6 +444,7 @@ int main(int argc, char** argv) {
                 std::printf("%4d s | CPU %3.0f%%", s, processore());
                 for (auto& in : ingressi) std::printf(" | %s %s", in->nome().c_str(), in->segnale() ? "signal" : "NO SIGNAL");
                 std::printf(" | dropped %lld\n", reg.persi());
+                if (reg.disco_agli_sgoccioli()) break;
             }
             comandi->attivo = false;
             comandi->marcatore->ferma();

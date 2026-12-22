@@ -126,6 +126,15 @@ void togli_collegamenti_vecchi() {
     CoTaskMemFree(p);
 }
 
+std::string messaggio(const std::error_code& ec) {
+    wchar_t b[512] = {};
+    const DWORD n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr,
+                                   static_cast<DWORD>(ec.value()), 0, b, 511, nullptr);
+    std::string s = utf8(std::wstring(b, n).c_str());
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+    return s.empty() ? "error " + std::to_string(ec.value()) : s;
+}
+
 std::wstring cartella_programma() {
     wchar_t exe[MAX_PATH];
     std::wstring c(exe, GetModuleFileNameW(nullptr, exe, MAX_PATH));
@@ -539,7 +548,7 @@ static std::vector<unsigned long> vicini() {
     return out;
 }
 
-Apparecchi cerca_apparecchi() {
+Apparecchi cerca_apparecchi(const std::atomic<bool>* smetti) {
     static const bool pronto = [] { WSADATA w; return WSAStartup(MAKEWORD(2, 2), &w) == 0; }();
     Apparecchi r;
     if (!pronto) return r;
@@ -559,7 +568,8 @@ Apparecchi cerca_apparecchi() {
         sendto(u, reinterpret_cast<const char*>(saluto), sizeof saluto, 0, reinterpret_cast<const sockaddr*>(&a), sizeof a);
     }
     const auto fino = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
-    while (std::chrono::steady_clock::now() < fino) {
+    auto basta = [smetti] { return smetti && *smetti; };
+    while (std::chrono::steady_clock::now() < fino && !basta()) {
         fd_set f;
         FD_ZERO(&f);
         FD_SET(u, &f);
@@ -574,7 +584,7 @@ Apparecchi cerca_apparecchi() {
     }
     closesocket(u);
     // HyperDeck: un collegamento sulla 9993, a gruppi di 60 perché select su Windows ne regge 64.
-    for (size_t i = 0; i < v.size(); i += 60) {
+    for (size_t i = 0; i < v.size() && !basta(); i += 60) {
         std::vector<std::pair<SOCKET, unsigned long>> g;
         for (size_t k = i; k < std::min(v.size(), i + 60); ++k) {
             SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -625,7 +635,11 @@ bool controllo_da_rifare(std::string& cosa) {
 }
 
 // ------------------------------------------------------------------ il controllo
-Analisi::~Analisi() {
+// Per uscire dal controllo da qualunque passo, quando qualcuno chiede di fermarlo.
+namespace { struct Fermato {}; }
+
+void Analisi::ferma() {
+    basta_ = true;
     if (filo_.joinable()) filo_.join();
 }
 
@@ -636,9 +650,28 @@ void Analisi::avvia(const Impostazioni& imp) {
         std::lock_guard<std::mutex> l(m_);
         for (auto& p : passi_) { p[0] = "attesa"; p[1].clear(); p[2].clear(); }
         risultato_.clear();
+        interrotto_.clear();
     }
+    basta_ = false;
     in_corso_ = true;
-    filo_ = std::thread([this, a = imp.atem, h = imp.hyperdeck, p = imp.porta] { lavora(a, h, p); });
+    filo_ = std::thread([this, a = imp.atem, h = imp.hyperdeck, p = imp.porta] {
+        const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        std::string perche;
+        try {
+            lavora(a, h, p);
+        } catch (const Fermato&) {
+            perche = "The check was stopped before the end: press Check again to repeat it.";
+        } catch (const std::exception& e) {
+            perche = std::string("The check stopped on an unexpected error: ") + e.what();
+        }
+        if (!perche.empty()) {
+            std::printf("system check: %s\n", perche.c_str());
+            std::lock_guard<std::mutex> l(m_);
+            interrotto_ = perche;
+        }
+        if (SUCCEEDED(co)) CoUninitialize();
+        in_corso_ = false;
+    });
 }
 
 void Analisi::passo(int n, const std::string& stato, const std::string& esito, const std::string& nota) {
@@ -651,7 +684,7 @@ void Analisi::passo(int n, const std::string& stato, const std::string& esito, c
 std::string Analisi::json() const {
     std::lock_guard<std::mutex> l(m_);
     if (!in_corso_ && !risultato_.empty()) return risultato_;
-    std::string r = "{\"in_corso\":" + std::string(json_si(in_corso_)) + ",\"passi\":[";
+    std::string r = "{\"in_corso\":" + std::string(json_si(in_corso_)) + ",\"interrotto\":" + json_testo(interrotto_) + ",\"passi\":[";
     for (int k = 0; k < 10; ++k)
         r += std::string(k ? "," : "") + "{\"nome\":" + json_testo(NOMI_PASSI[k]) + ",\"stato\":" + json_testo(passi_[k][0]) +
              ",\"esito\":" + json_testo(passi_[k][1]) + ",\"nota\":" + json_testo(passi_[k][2]) + "}";
@@ -664,15 +697,16 @@ std::string Analisi::verdetto() const {
 }
 
 // Una cosa da fare: livello rosso (non gira), arancio (nessuna garanzia), giallo (consigliato), info.
-struct DaFare { std::string livello, titolo; std::vector<std::string> come; };
+// azione: quello che la pagina può aprire con un tasto, «windows-update» o niente.
+struct DaFare { std::string livello, titolo; std::vector<std::string> come; std::string azione = {}; };
 
 static const char* peso(const std::string& livello) {
     return livello == "rosso" ? "obbligatorio" : livello == "arancio" ? "garanzia" : livello == "giallo" ? "consigliato" : "info";
 }
 
 void Analisi::lavora(std::string atem, std::string hyperdeck, int porta) {
-    const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     std::vector<DaFare> fare;
+    auto continua = [this] { if (basta_) throw Fermato{}; };
     auto esito_di = [&](size_t da) {      // il peggiore fra le cose da fare aggiunte da un passo
         std::string e = "verde";
         for (size_t k = da; k < fare.size(); ++k) {
@@ -697,6 +731,7 @@ void Analisi::lavora(std::string atem, std::string hyperdeck, int porta) {
     passo(0, "fatto", esito_di(da), t);
 
     // 2. Memoria e schede video
+    continua();
     passo(1, "in corso");
     da = fare.size();
     if (sis.memoria_gb < 7.5)
@@ -711,6 +746,7 @@ void Analisi::lavora(std::string atem, std::string hyperdeck, int porta) {
     passo(1, "fatto", esito_di(da), json_num(sis.memoria_gb) + " GB memory" + (v.empty() ? "" : ", " + v));
 
     // 3. Schede PCIe e collegamenti
+    continua();
     passo(2, "in corso");
     const std::vector<SchedaPci> pci = leggi_pci();
     da = fare.size();
@@ -747,6 +783,7 @@ void Analisi::lavora(std::string atem, std::string hyperdeck, int porta) {
     passo(2, "fatto", esito_di(da), t);
 
     // 4. Desktop Video e DeckLink
+    continua();
     passo(3, "in corso");
     const DeckLink dl = leggi_decklink();
     da = fare.size();
@@ -777,6 +814,7 @@ void Analisi::lavora(std::string atem, std::string hyperdeck, int porta) {
     passo(3, "fatto", esito_di(da), t);
 
     // 5. Dischi
+    continua();
     passo(4, "in corso");
     const std::vector<Disco> dischi = leggi_dischi();
     da = fare.size();
@@ -786,13 +824,15 @@ void Analisi::lavora(std::string atem, std::string hyperdeck, int porta) {
     passo(4, "fatto", esito_di(da), t);
 
     // 6. Rete
+    continua();
     passo(5, "in corso");
     const std::vector<SchedaRete> rete = leggi_rete();
     da = fare.size();
     // Indirizzi non scritti: si cercano nella rete, e la pagina li mette nelle impostazioni.
     std::string trovati;
     if (atem.empty() || hyperdeck.empty()) {
-        const Apparecchi ap = cerca_apparecchi();
+        const Apparecchi ap = cerca_apparecchi(&basta_);
+        continua();
         if (atem.empty() && !ap.atem.empty()) { atem = ap.atem[0]; trovati += "ATEM " + atem; }
         if (hyperdeck.empty() && !ap.hyperdeck.empty()) {
             hyperdeck = ap.hyperdeck[0];
@@ -824,6 +864,7 @@ void Analisi::lavora(std::string atem, std::string hyperdeck, int porta) {
               (trovati.empty() ? "" : ", found automatically") + (ip_qui.empty() ? ", no network" : ", this machine " + ip_qui));
 
     // 7. Impostazioni di Windows
+    continua();
     passo(6, "in corso");
     std::vector<Voce> voci;
     controlli_sistema(&voci);
@@ -840,17 +881,19 @@ void Analisi::lavora(std::string atem, std::string hyperdeck, int porta) {
             else
                 come = {"Restart the computer before the live event"};
             // Il rimedio scritto in fondo alla riga della console va nei passi, non nel titolo.
-            fare.push_back({x.esito == Semaforo::rosso ? "rosso" : "giallo", x.testo.substr(0, x.testo.find(" — ")), come});
+            fare.push_back({x.esito == Semaforo::rosso ? "rosso" : "giallo", x.testo.substr(0, x.testo.find(" — ")), come, x.azione});
         }
     passo(6, "fatto", esito_di(da), std::to_string(voci.size()) + " checks");
 
     // 8. Pacchetto
+    continua();
     passo(7, "in corso");
     const std::wstring prog = cartella_programma();
     struct Pezzo { const char* nome; std::wstring percorso; const char* serve; };
     const std::vector<Pezzo> pezzi = {
         {"Python", prog + L"\\python\\python.exe", "ATEM cut log and Resolve project"},
         {"registro_atem.py", prog + L"\\script\\registro_atem.py", "ATEM cut log"},
+        {"sessione_atem.py", prog + L"\\script\\sessione_atem.py", "every connection to the ATEM"},
         {"progetto_da_registratore.py", prog + L"\\script\\progetto_da_registratore.py", "Resolve project at end of recording"},
         {"crea_progetto_resolve.py", prog + L"\\script\\crea_progetto_resolve.py", "Resolve project at end of recording"},
         {"genera_fcpxml.py", prog + L"\\script\\genera_fcpxml.py", "project for other editing applications"},
@@ -897,6 +940,7 @@ void Analisi::lavora(std::string atem, std::string hyperdeck, int porta) {
     passo(7, "fatto", esito_di(da), mancano ? std::to_string(mancano) + " items missing" : "complete");
 
     // 9. Prova di codifica: tutte le porte d'ingresso insieme, per ogni livello di DNxHD.
+    continua();
     passo(8, "in corso", "", "one encode per input");
     da = fare.size();
     const int n = std::max(1, ingressi);
@@ -917,7 +961,8 @@ void Analisi::lavora(std::string atem, std::string hyperdeck, int porta) {
         double fps = 0;
         for (int giro = 0; giro < 4; ++giro) {
             passo(8, "in corso", "", nome_codec(mbit) + ", " + std::to_string(m) + " simultaneous encodes");
-            fps = codifica_al_massimo(m, pc, 5, 2);
+            fps = codifica_al_massimo(m, pc, 5, 2, &basta_);
+            continua();
             tracce = static_cast<int>(fps / (pc.cad.fps() * 1.3));
             if (tracce <= m || m >= TETTO) break;
             m = std::min(tracce, TETTO);
@@ -997,7 +1042,7 @@ void Analisi::lavora(std::string atem, std::string hyperdeck, int porta) {
         j += std::string(k ? ",\n  " : "\n  ") + "{\"livello\":" + json_testo(fare[k].livello) + ",\"peso\":" +
              json_testo(peso(fare[k].livello)) + ",\"titolo\":" + json_testo(fare[k].titolo) + ",\"come\":[";
         for (size_t c = 0; c < fare[k].come.size(); ++c) j += std::string(c ? "," : "") + json_testo(fare[k].come[c]);
-        j += "]}";
+        j += "],\"azione\":" + json_testo(fare[k].azione) + "}";
     }
     wchar_t pc[MAX_COMPUTERNAME_LENGTH + 1] = {};
     DWORD npc = MAX_COMPUTERNAME_LENGTH + 1;
@@ -1049,8 +1094,6 @@ void Analisi::lavora(std::string atem, std::string hyperdeck, int porta) {
         std::lock_guard<std::mutex> l(m_);
         risultato_ = j;
     }
-    in_corso_ = false;
-    if (SUCCEEDED(co)) CoUninitialize();
 }
 
 // ------------------------------------------------------------------ prerequisiti (sezione 9.77)

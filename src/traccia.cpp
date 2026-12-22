@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 
 int64_t adesso_us() {
     static const int64_t freq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f.QuadPart; }();
@@ -123,7 +124,7 @@ void Traccia::consegna(const uint8_t* uyvy, int rb, const int32_t* audio, const 
 bool Traccia::avvia(int tc_inizio, std::string& errore) {
     const std::string base = cartella_ + "\\" + nome_;
     if (!cod_.apri(base, p_, tc_inizio, errore)) return false;
-    csv_ = std::fopen((base + ".csv").c_str(), "w");
+    csv_ = _wfopen(std::filesystem::u8path(base + ".csv").c_str(), L"w");   // fopen storpiava gli accenti (9.107)
     if (csv_) std::fputs("tc;segnale;tc_dal_segnale;stream_us;hw_us;ritardo_us;coda_scheda;audio;esito\n", csv_);
     atteso_ = tc_inizio;
     fine_ = false;
@@ -144,7 +145,8 @@ void Traccia::ferma() {
     std::string e;
     if (!cod_.chiudi(e)) {
         std::lock_guard<std::mutex> l(m_);
-        errore_ = e;
+        if (errore_.empty()) errore_ = e;                    // il primo errore è quello che spiega gli altri
+        chiusa_bene_ = false;
     }
     if (csv_) { std::fclose(csv_); csv_ = nullptr; }
 }
@@ -161,7 +163,9 @@ std::string Traccia::errore() const {
 
 bool Traccia::codifica(const uint8_t* dati, int rb, const int32_t* audio, int n_audio) {
     std::string e;
-    if (cod_.scrivi(dati, rb, audio, n_audio, e)) return true;
+    try {
+        if (cod_.scrivi(dati, rb, audio, n_audio, e)) return true;
+    } catch (const std::exception& x) { e = std::string("unexpected error: ") + x.what(); }
     std::lock_guard<std::mutex> l(m_);
     if (errore_.empty()) errore_ = e;
     return false;
@@ -223,11 +227,14 @@ void Traccia::lavora() {
             }
         }
 
+        // Col disco pieno la scrittura fallisce: quei fotogrammi si contano a parte e il posto nel file avanza
+        // lo stesso, così quello che si riesce a scrivere dopo resta al suo timecode (sezione 9.107).
         bool ok = true;
+        int ripetuti = 0;
         // Un fotogramma ripetuto ha l'audio in silenzio: ripetere un pezzo di audio si sentirebbe.
-        for (int k = 0; k < riempiti && ok; ++k)
-            ok = codifica(ultimo_.empty() ? nero_.data() : ultimo_.data(), p_.larghezza * 2, nullptr, 0);
-        if (scrivi && ok) {
+        for (int k = 0; k < riempiti; ++k)
+            if (codifica(ultimo_.empty() ? nero_.data() : ultimo_.data(), p_.larghezza * 2, nullptr, 0)) ++ripetuti;
+        if (scrivi) {
             const uint8_t* dati = f.segnale ? p.dati.data() : nero_.data();
             const int rb = f.segnale ? p.byte_per_riga : p_.larghezza * 2;
             ok = codifica(dati, rb, f.segnale && p.con_audio ? p.audio.data() : nullptr, p.n_audio);
@@ -242,10 +249,12 @@ void Traccia::lavora() {
         }
         {
             std::lock_guard<std::mutex> l(m_);
-            if (scrivi) ++conti_.scritti;
-            if (scrivi && !f.segnale) ++conti_.neri;
+            if (scrivi && ok) ++conti_.scritti;
+            if (scrivi && !ok) { ++conti_.non_scritti; esito = "non_scritto"; }
+            if (scrivi && ok && !f.segnale) ++conti_.neri;
+            conti_.non_scritti += riempiti - ripetuti;
             if (std::strcmp(esito, "scartato") == 0) ++conti_.scartati;
-            conti_.riempiti += riempiti;
+            conti_.riempiti += ripetuti;
             liberi_.push_back(i);
         }
         if (csv_)

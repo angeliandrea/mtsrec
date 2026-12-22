@@ -93,6 +93,15 @@ jobs:
           & build\mtsrec.exe --sonda nothing.mov; if ($LASTEXITCODE -ne 1) { throw "mtsrec.exe does not start" }
           dumpbin /dependents build\mtsrec.exe
 
+      # The scripts, the program and a fake ATEM on this machine. The tests that record need a DeckLink card and
+      # those of the repair need ffmpeg.exe: here they are skipped, they run on the developer's machine.
+      - name: Run the tests
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          python prove/tutte.py build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
       - name: Build the installer
         shell: pwsh
         run: |

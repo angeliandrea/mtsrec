@@ -49,10 +49,9 @@ class Cadenza:
     @classmethod
     def da_registrazione(cls, cartella):
         """Da registrazione.json nella cartella; senza, 25 come le registrazioni di prima."""
-        p = Path(cartella) / "registrazione.json"
-        if not p.exists():
+        j = leggi_registrazione(cartella)
+        if not j:
             return cls()
-        j = json.loads(p.read_text(encoding="utf-8"))
         c = j.get("cadenza")
         i = bool(j.get("interlacciato")) or "i" in str(j.get("modo", ""))
         if isinstance(c, dict):
@@ -133,12 +132,28 @@ class Cadenza:
         return n * self.num // (48000 * self.den)
 
 
+def leggi_registrazione(cartella):
+    """registrazione.json, o {} se manca o se è rovinato: un disco pieno o un'interruzione di corrente possono
+    lasciarlo a metà, e allora si perdono i suoi dati ma non tutto il resto (sezione 9.107)."""
+    try:
+        j = json.loads((Path(cartella) / "registrazione.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return j if isinstance(j, dict) else {}
+
+
+def vicino(tc, riferimento, giorno):
+    """Il timecode tc nel giro di 24 ore più vicino al riferimento: 00:00:05 dopo le 23:59:50 viene quindici
+    secondi dopo e non un giorno prima."""
+    return tc + round((riferimento - tc) / giorno) * giorno
+
+
 def righe_csv_traccia(percorso):
     """Le righe del CSV di una traccia come dizionari. Il timecode drop-frame contiene il punto e virgola,
     che è anche il separatore: dalla 0.9 beta 5 il registratore lo scrive fra virgolette, e le righe
     spezzate dei CSV di prima (un campo in più) qui si rimettono insieme. Sezione 9.80."""
     import csv
-    with open(percorso, encoding="utf-8", newline="") as f:
+    with open(percorso, encoding="utf-8", errors="replace", newline="") as f:
         lettore = csv.reader(f, delimiter=";")
         intestazione = next(lettore, None)
         if not intestazione:

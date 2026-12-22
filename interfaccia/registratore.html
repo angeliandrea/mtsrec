@@ -105,6 +105,7 @@ button { cursor:pointer; }
 .stato div { min-width:0; }
 .stato b { display:block; color:var(--chiaro); font-size:12.5px; letter-spacing:.05em; }
 .stato small { display:block; color:var(--tenue); font-size:12px; }
+.stato .piccolo { margin-top:7px; } .ctl-voce .piccolo { margin-left:auto; flex:none; }
 .stato.giallo { background:#352b14; border-color:#6b5320; } .stato.giallo > i { background:var(--ambra); }
 .stato.rosso { background:#3a1715; border-color:#8a2a25; } .stato.rosso > i { background:var(--rosso); }
 
@@ -512,7 +513,7 @@ table.elenco { border-collapse:collapse; width:100%; font-size:12.5px; }
         <div><div class="eti">Time left</div><div class="num" id="autonomia">--</div></div>
       </div>
     </div>
-    <div class="stato giallo" id="stato"><i></i><div><b id="stato-testo">CONNECTING…</b><small id="stato-nota"></small></div></div>
+    <div class="stato giallo" id="stato"><i></i><div><b id="stato-testo">CONNECTING…</b><small id="stato-nota"></small><button class="piccolo" id="stato-agg" style="display:none" title="Opens Windows Update in the Windows Settings: with «Pause updates» Windows downloads and restarts nothing. The recorder changes nothing by itself. This warning is checked again at the next REC">Open Windows Update</button></div></div>
     <div class="scheda">
       <h2>Resources</h2>
       <div class="corpo"><div class="misure">
@@ -931,7 +932,7 @@ function costruisci() {
           <div class="via"></div>
           <div class="tcriga"><span class="num tc-traccia"></span><span class="origine"></span><span class="senza-mappa"></span><span class="persi"></span></div>
           <div class="riga-conti"><div class="conti"></div></div>
-          <span class="rit" title="How many frames late this input arrives: subtracted from the timecode of its files"><input type="number" class="rit-n" min="0" max="60" step="1"> f
+          <span class="rit" title="How many frames late this input arrives, 25 at most: subtracted from the timecode of its files"><input type="number" class="rit-n" min="0" max="25" step="1"> f
             <label title="Tick the inputs to measure, then press Measure in Settings"><input type="checkbox" class="rit-m">meas.</label><span class="esito"></span></span>
         </div>
         <div class="lati"><button class="arma" title="Record this track">R</button><div class="vu"><i><b></b></i><i><b></b></i></div></div>
@@ -1389,7 +1390,14 @@ function corsiaProgramma(a, b, d) {
   let h = "";
   if (p !== null && S.inizio && D && (D.pgm0 != null || tagli.length)) {
     const giorno = giornoTc();
-    const tempo = k => { if (k.tc === null || k.tc === undefined) return null; let x = k.tc - p; if (x < -giorno / 2) x += giorno; else if (x > giorno / 2) x -= giorno; return x / FPS; };
+    const giro = x => x < -giorno / 2 ? x + giorno : x > giorno / 2 ? x - giorno : x;
+    // Se i file portano l'ora del computer e non quella dell'ATEM, il taglio va dove dice il suo istante d'arrivo (sezione 9.108)
+    const tempo = k => {
+      const x = k.tc === null || k.tc === undefined ? null : giro(k.tc - p);
+      const y = k.t && S.ancora && S.ancora[1] ? giro(S.ancora[0] + (k.t - S.ancora[1]) * FPS / 1e6 + 2 - p) : null;
+      const z = x === null || y !== null && Math.abs(x - y) > FPS / 2 ? y : x;
+      return z === null ? null : z / FPS;
+    };
     const tonoDi = tinteCorsia(), pezzi = D.pgm0 != null ? [[0, D.pgm0, 0]] : [];          // [inizio in secondi, sorgente, fotogrammi del mix]
     tagli.forEach(k => { const t = tempo(k); if (t !== null) pezzi.push([Math.max(0, t), k.s, k.tipo === "mix" ? k.d : 0]); });
     pezzi.forEach((q, k) => {
@@ -1467,7 +1475,7 @@ function curaEventi() {
   });
   if (!P) return;
   if (rec && !P.rec) { evDisco = {}; evento("rec", "Recording started", (S.cartella || "").split("\\").pop() + (S.inizio ? " · start " + S.inizio : "")); }
-  if (!rec && P.rec) evento("info", "Recording stopped", "duration " + tc(durataSecondi() * FPS, false) + " · " + (S.persi || 0) + ((S.persi || 0) === 1 ? " frame" : " frames") + " dropped");
+  if (!rec && P.rec) evento(S.disco.stop ? "male" : "info", S.disco.stop ? "Recording stopped by itself: drive almost full" : "Recording stopped", "duration " + tc(durataSecondi() * FPS, false) + " · " + (S.persi || 0) + ((S.persi || 0) === 1 ? " frame" : " frames") + " dropped");
   if (rec && P.rec) {
     Object.keys(ora.persi).forEach(p => {
       const a0 = P.persi[p] || 0, a1 = ora.persi[p], testo = a1 + (a1 === 1 ? " frame dropped" : " frames dropped") + " in this recording";
@@ -1479,11 +1487,11 @@ function curaEventi() {
     });
     const resta = autonomiaSecondi();
     [30, 10, 3].forEach(m => {
-      if (resta < m * 60 && !evDisco[m]) { evDisco[m] = true; evento(m <= 10 ? "male" : "attento", "Disk: less than " + m + " minutes left", it(S.disco.libero_gb, 0) + " GB free"); }
+      if (resta < m * 60 && !evDisco[m]) { evDisco[m] = true; evento(m <= 10 ? "male" : "attento", "Disk: less than " + m + " minutes left", it(S.disco.libero_gb, 0) + " GB free" + (m === 3 ? " · with one minute left the recording stops by itself" : "")); }
     });
   }
   if (ora.prj !== P.prj) {
-    const dove = (S.cartella || "").split("\\").pop();
+    const dove = (S.progetto_cartella || S.cartella || "").split("\\").pop();
     if (ora.prj === 1) evento("info", "Resolve project being built", dove);
     else if (ora.prj === 2 && P.prj === 1) evento("ok", "Resolve project built", S.progetto || dove);
     else if (ora.prj === 3) evento("male", "Resolve project not built", S.progetto || dove);
@@ -1534,7 +1542,12 @@ function selezionata(L) {
   rv.sel = x ? x.percorso : "";
   return x;
 }
-function chipProgetto(x, sessione) {
+// Lo stato del progetto è quello della cartella per cui lo si costruisce, che dal tasto di Review può essere una
+// registrazione di giorni fa: fino alla beta 14 finiva scritto accanto all'ultima registrata (sezione 9.107)
+const suoProgetto = percorso => !!S.progetto_stato && !!S.progetto_cartella && stessa(percorso, S.progetto_cartella);
+const contaTagli = (c, d) => c + (c === 1 ? " cut · " : " cuts · ") + d + (d === 1 ? " dissolve" : " dissolves");
+function chipProgetto(x) {
+  const sessione = suoProgetto(x.percorso);
   if (sessione && S.progetto_stato === 1) return '<span class="chip attento">Building…</span>';
   if (sessione && S.progetto_stato === 3) return '<span class="chip male">Not built</span>';
   if (sessione && S.progetto_stato === 2) return '<span class="chip ok">Built</span>';
@@ -1550,17 +1563,18 @@ function disegnaReview() {
     $("rev-lista").innerHTML = '<table class="elenco"><tr><th>Date</th><th>Start</th><th>Name</th><th>Duration</th><th>Tracks</th><th>Dropped</th><th>Size</th><th>Cuts · dissolves</th><th>Resolve project</th></tr>' +
       L.map((r, k) => {
         const sessione = stessa(r.percorso, S.cartella), [g, h] = r.ora ? ["now", "—"] : dataTesto(r.avvio);
-        const chip = r.ora || (sessione && rec) ? '<span class="chip ora">recording now</span>' : r.riparata ? '<span class="chip attento">repaired</span>' : r.interrotta ? '<span class="chip attento">interrupted</span>' : "";
+        const chip = r.ora || (sessione && rec) ? '<span class="chip ora">recording now</span>' : r.riparata ? '<span class="chip attento">repaired</span>' : r.interrotta ? '<span class="chip attento">interrupted</span>'
+          : r.rovinata ? `<span class="chip male" title="${html(r.rovinata)}">not readable</span>` : "";
         return `<tr class="reg${x && stessa(r.percorso, x.percorso) ? " sel" : ""}" data-k="${k}"><td class="d">${g}</td><td>${h}</td><td><b>${html(r.nome)}</b>${chip}</td>` +
           `<td>${r.ora ? "—" : hms(r.durata_s)}</td><td>${r.ora ? (S.tracce || []).length : r.tracce || (r.dettaglio || []).length || r.mov || "—"}</td>` +
           `<td class="${r.persi ? "male" : ""}">${r.persi === null || r.persi === undefined ? "—" : r.persi}</td><td>${pesoTesto(r.byte)}</td>` +
-          `<td>${r.tagli === null || r.tagli === undefined ? "—" : r.tagli + " · " + r.dissolvenze}</td><td>${r.ora ? "—" : chipProgetto(r, sessione)}</td></tr>`;
+          `<td>${r.tagli === null || r.tagli === undefined ? "—" : r.tagli + " · " + r.dissolvenze}</td><td>${r.ora ? "—" : chipProgetto(r)}</td></tr>`;
       }).join("") + "</table>";
     $("rev-lista").querySelectorAll("tr.reg").forEach(t => t.onclick = () => { rv.sel = L[+t.dataset.k].percorso; tPagine = 0; pagine(); });
   }
   const sessione = !!x && stessa(x.percorso, S.cartella) && (S.tracce || []).length > 0;
-  $("progetto2").disabled = !x || x.ora || rec || S.progetto_stato === 1 || !(sessione || x.registro_atem);
-  $("progetto2").title = x && !x.ora && !sessione && !x.registro_atem ? "No ATEM log in this recording: the Resolve project cannot be built" : "Builds the Resolve project of the selected recording again: opens Resolve if it is closed";
+  $("progetto2").disabled = !x || x.ora || rec || S.progetto_stato === 1;
+  $("progetto2").title = x && !x.ora && !sessione && !x.registro_atem ? "No ATEM log in this recording: the Resolve project gets the multicam clip, with no cuts in the timeline" : "Builds the Resolve project of the selected recording again: opens Resolve if it is closed";
   $("rev-cartella").disabled = !x;
   $("hd-apri").disabled = !x || rec;
   if (!x) {
@@ -1579,7 +1593,11 @@ function disegnaReview() {
     const pesoDi = t => veri.has(senzaMov(t.file)) ? veri.get(senzaMov(t.file)) : t.scritti / FPS * per;
     const d = durataSecondi(), persi = tr.reduce((a, t) => a + (t.persi || 0), 0);
     const tot = !rec && typeof x.byte === "number" && x.byte > 0 ? x.byte : tr.reduce((a, t) => a + pesoDi(t), 0);
-    const prj = { 1:"being built…", 2:"built", 3:"not built" }[S.progetto_stato] || (String(i.resolve) === "false" ? "not requested" : "—");
+    // durante la costruzione e subito dopo il testo di adesso, altrimenti quello che la cartella ricorda
+    const prj = suoProgetto(x.percorso) ? S.progetto || { 1:"being built…", 2:"built", 3:"not built" }[S.progetto_stato]
+      : stessa(x.percorso, S.progetto_cartella) && S.progetto ? S.progetto
+      : x.progetto === "built" ? "built" + (x.progetto_testo ? " · " + x.progetto_testo : "") : x.progetto === "failed" ? "not built" + (x.progetto_testo ? ": " + x.progetto_testo : "")
+      : String(i.resolve) === "false" ? "not requested" : "—";
     const T = pg.dati && pg.dati.tagli || [], nc = T.filter(k => k.tipo === "cut").length;
     $("rev-conta").textContent = (rec ? "recording now · " : "") + tr.length + (tr.length === 1 ? " track" : " tracks");
     $("rev-corpo").innerHTML = '<table class="elenco"><tr><th>File</th><th>Written</th><th>Size</th><th>Dropped</th><th>Repeated</th><th>Black</th><th>Max queue</th><th></th></tr>' +
@@ -1588,8 +1606,8 @@ function disegnaReview() {
     $("rev-titolo").innerHTML = `<h3>${html(x.nome)}</h3><p>${html(x.percorso)}</p>
       <div class="numeri"><div><span>Duration</span><b>${tc(d * FPS, false)}</b></div><div><span>Tracks</span><b>${tr.length}</b></div>
       <div><span>Dropped</span><b style="color:${persi ? "#ff9d95" : "var(--verde)"}">${persi}</b></div><div><span>Size</span><b>${pesoTesto(tot)}</b></div></div>
-      <div class="kvs" style="margin-top:14px"><span>Start</span><b>${html(S.inizio || "—")}</b><span>Cuts from the ATEM</span><b>${i.atem ? nc + " cuts · " + (T.length - nc) + " dissolves" : "no ATEM"}</b>
-      <span>Markers</span><b>${(S.elenco_marker || []).length}</b><span>Resolve project</span><b>${html(S.progetto || prj)}</b></div>`;
+      <div class="kvs" style="margin-top:14px"><span>Start</span><b>${html(S.inizio || "—")}</b><span>Cuts from the ATEM</span><b>${i.atem ? contaTagli(nc, T.length - nc) : "no ATEM"}</b>
+      <span>Markers</span><b>${(S.elenco_marker || []).length}</b><span>Resolve project</span><b>${html(prj)}</b></div>`;
     return;
   }
   // una registrazione di prima: quello che ha lasciato nella sua cartella
@@ -1603,11 +1621,12 @@ function disegnaReview() {
   $("rev-titolo").innerHTML = `<h3>${html(x.nome)}</h3><p>${html(x.percorso)}</p>
     ${x.riparata ? '<p style="color:var(--ambra)">Interrupted and repaired: the files end at the last whole frame, the originals are in the «interrotti» folder.</p>'
       : x.interrotta ? '<p style="color:var(--ambra)">Interrupted: the recorder repairs it the next time it opens with this destination.</p>' : ""}
+    ${x.rovinata ? `<p style="color:#ff9d95">${html(x.rovinata)}</p>` : ""}
     <div class="numeri"><div><span>Duration</span><b>${hms(x.durata_s)}</b></div><div><span>Tracks</span><b>${x.tracce || tr.length}</b></div>
     <div><span>Dropped</span><b style="color:${x.persi ? "#ff9d95" : x.persi === 0 ? "var(--verde)" : "var(--testo)"}">${x.persi ?? "—"}</b></div><div><span>Size</span><b>${pesoTesto(x.byte)}</b></div></div>
     <div class="kvs" style="margin-top:14px"><span>Recorded</span><b>${g} · ${h}</b><span>Timecode</span><b>${html(x.inizio || "—")} → ${html(x.fine || "—")}</b>
     <span>Format</span><b>${html(x.modo || "—")}</b>
-    <span>Cuts from the ATEM</span><b>${x.tagli === null || x.tagli === undefined ? (x.registro_atem ? "in the ATEM log" : "no ATEM log") : x.tagli + " cuts · " + x.dissolvenze + " dissolves"}</b>
+    <span>Cuts from the ATEM</span><b>${x.tagli === null || x.tagli === undefined ? (x.registro_atem ? "in the ATEM log" : "no ATEM log") : contaTagli(x.tagli, x.dissolvenze)}</b>
     <span>Markers</span><b>${x.marker ?? "—"}</b><span>Black frames</span><b>${x.neri === null || x.neri === undefined ? "—" : x.neri.toLocaleString("en-US")}</b>
     <span>Resolve project</span><b>${html(stato)}</b><span>Premiere Pro</span><b>${x.premiere ? "XML and EDL written" : "—"}</b>
     <span>HyperDeck</span><b>${x.hyperdeck ? "recorded with REC" : "—"}</b></div>`;
@@ -1655,7 +1674,7 @@ function aggiorna() {
   document.querySelectorAll(".ispettore select, .ispettore input, .ispettore button").forEach(e => e.disabled = bloccate);
   $("rec").disabled = bloccate; $("stop").disabled = S.fase !== "registra"; $("mk").disabled = !rec;
   $("progetto").disabled = S.fase !== "ferma" || !S.cartella || S.progetto_stato === 1;
-  $("progetto").classList.toggle("da-fare", S.fase === "ferma" && S.progetto_stato === 3);
+  $("progetto").classList.toggle("da-fare", S.fase === "ferma" && S.progetto_stato === 3 && suoProgetto(S.cartella));
   progettoNonCreato();
   $("esci").disabled = bloccate; $("vai-controllo").disabled = bloccate;
   $("stato-rec").textContent = { ferma:"READY", partenza:"STARTING…", registra:"● REC", fine:"CLOSING…" }[S.fase] || S.fase;
@@ -1711,7 +1730,9 @@ function titolo() {
   const cartella = S.cartella && inRegistrazione() ? S.cartella.split("\\").pop() : "";
   nomeRegistrazione = cartella || i.nome || "named by date and time at REC";
   const spia = (id, classe, testo, tit) => { const e = $(id); e.className = "spia " + classe; e.lastChild.textContent = testo; e.title = tit || ""; };
+  const muto = registra() && atemInRegistrazione();
   if (!i.atem) spia("sp-atem", "", "ATEM", "no ATEM in Settings");
+  else if (muto) spia("sp-atem", muto[0] === "rosso" ? "male" : "attento", "ATEM", muto[1].toLowerCase() + ": " + muto[2]);
   else if (S.nomi_in_corso) spia("sp-atem", "attento", "ATEM", "reading source names…");
   else if (S.nomi_errore) spia("sp-atem", "male", "ATEM", S.nomi_errore);
   else if (S.nomi_letti) spia("sp-atem", "si", "ATEM", "source names read at " + S.nomi_letti);
@@ -1908,16 +1929,28 @@ function aggiornaRisorse() {
   else if (S.fase === "partenza") metti("giallo", "STARTING…", "checks and opening files");
   else if (S.fase === "fine") metti("giallo", "CLOSING FILES…", "do not switch off");
   else if (registra()) {
-    if (errTraccia) metti("rosso", "TRACK ERROR", errTraccia.file + ": " + errTraccia.errore);
-    else if (persi) metti("rosso", "DROPPED FRAMES", persi + " in total");
-    else if (lente()) { const L = lente(); metti("rosso", "INPUTS LOSING FRAMES", L.testo + " · " + L.rimedio); }
-    else if (lim && resta < serve) metti("rosso", "NOT ENOUGH SPACE", "needed " + ore(serve) + ", available " + ore(resta));
-    else if (resta < 1800) metti("giallo", "LESS THAN 30 MIN", ore(resta) + " left");
-    else { const avvisi = (S.controlli || []).filter(c => c.esito !== "verde");
-      if (avvisi.length) metti("giallo", "RECORDING, WITH WARNINGS", avvisi.map(c => c.testo).join(" · ")); }
+    // Più guai insieme si dicono tutti: il titolo è del più grave e gli altri vanno nella nota. Fino alla beta 14
+    // un fotogramma perso a inizio serata nascondeva per tutta la diretta quello che succedeva dopo (sezione 9.107).
+    const guai = [], guaio = (c, t, no) => guai.push([c, t, no]);
+    if (errTraccia) guaio("rosso", "TRACK ERROR", errTraccia.file + ": " + errTraccia.errore);
+    const at = atemInRegistrazione();
+    if (at) guaio(...at);
+    if (lente()) { const L = lente(); guaio("rosso", "INPUTS LOSING FRAMES", L.testo + " · " + L.rimedio); }
+    if (resta < 180) guaio("rosso", "LESS THAN 3 MIN", ore(resta) + " left on the drive: with one minute left the recording stops by itself");
+    else if (lim && resta < serve) guaio("rosso", "NOT ENOUGH SPACE", "needed " + ore(serve) + ", available " + ore(resta));
+    else if (resta < 1800) guaio("giallo", "LESS THAN 30 MIN", ore(resta) + " left");
+    if (persi) guaio("rosso", "DROPPED FRAMES", persi + " in total");
+    const avvisi = (S.controlli || []).filter(c => c.esito !== "verde");
+    if (avvisi.length) guaio("giallo", "RECORDING, WITH WARNINGS", avvisi.map(c => c.testo).join(" · "));
+    guai.sort((a, b) => (a[0] === "rosso" ? 0 : 1) - (b[0] === "rosso" ? 0 : 1));
+    if (guai.length) metti(guai[0][0], guai[0][1], [guai[0][2], ...guai.slice(1).map(g => (g[1] === "RECORDING, WITH WARNINGS" ? "" : g[1] + ": ") + g[2])].join(" · "));
   } else {
-    if (S.cartella && S.progetto_stato === 1) metti("giallo", "BUILDING PROJECT", S.progetto);
-    else if (S.cartella && S.progetto_stato === 3) metti("rosso", "PROJECT NOT BUILT", S.progetto + " · Project button to retry");
+    const dove = S.progetto_cartella && !stessa(S.progetto_cartella, S.cartella) ? S.progetto_cartella.split("\\").pop() + ": " : "";
+    // Fermata da sola: resta scritto finché non si libera spazio, si cambia destinazione o si preme REC (sezione 9.108)
+    const piena = S.disco.stop && resta < 180 ? "less than one minute was left, the files are closed: free some space or choose another destination" : "";
+    if (piena && S.progetto_stato !== 1) metti("rosso", "STOPPED: DRIVE ALMOST FULL", piena + (S.progetto ? " · " + S.progetto : ""));
+    else if (S.progetto_stato === 1) metti("giallo", "BUILDING PROJECT", dove + S.progetto);
+    else if (S.progetto_stato === 3) metti("rosso", "PROJECT NOT BUILT", dove + S.progetto + (dove ? " · Build Resolve project in Review to retry" : " · Project button to retry"));
     else if (!cartella) metti("giallo", "CHOOSE DESTINATION", "in Setup, Destination");
     else if (!D.esiste) metti("rosso", "FOLDER NOT FOUND", cartella);
     else if (!n) metti("giallo", "NO TRACK ARMED", "add a track, or press R on its row");
@@ -1932,9 +1965,37 @@ function aggiornaRisorse() {
     else if (!lim && resta < 7200) metti("giallo", "LESS THAN 2 HOURS", ore(resta) + " left");
     else if (!mc) metti("giallo", "MARGIN NOT MEASURED", "encoding test in System check");
     else if (S.errore) metti("rosso", "DID NOT START", S.errore);
-    else if (S.progetto && S.cartella) metti("verde", "RECORDING CLOSED", S.progetto);
+    else if (S.progetto && S.cartella && stessa(S.progetto_cartella, S.cartella)) metti("verde", "RECORDING CLOSED", S.progetto);
   }
   $("stato").className = "stato " + cl; $("stato-testo").textContent = testo; $("stato-nota").textContent = nota; $("stato-nota").title = nota;
+  // Windows Update attivo: accanto all'avviso il tasto che apre le sue impostazioni (Andrea, 8 dicembre 2026)
+  $("stato-agg").style.display = registra() && cl !== "rosso" && (S.controlli || []).some(c => c.azione === "windows-update") ? "" : "none";
+}
+async function apriAggiornamenti() {
+  try { const j = await chiedi("/aggiornamenti"); if (j.errore) avviso(j.errore); } catch (e) {}
+}
+$("stato-agg").onclick = apriAggiornamenti;
+
+// L'ATEM durante la registrazione, da dire nel semaforo e non solo fra gli eventi: senza il suo registro la timeline
+// di Resolve nasce senza tagli e non si recupera più. Rosso se rispondeva e ha smesso, o se il registro si è fermato;
+// giallo se non ha mai risposto (beta 15, sezione 9.107).
+let atemVisto = null, atemMutoDa = 0;
+function atemInRegistrazione() {
+  const i = imp();
+  if (!i.atem) return null;
+  if (atemVisto !== S.cartella) {
+    // la pagina può aprirsi a registrazione già cominciata: se dei tagli ci sono, l'ATEM ha risposto
+    const D = pg.cartella === S.cartella && pg.dati;
+    if (atemVivo() || (D && (D.pgm0 != null || (D.tagli || []).length))) atemVisto = S.cartella;
+  }
+  if (S.registro_atem && !S.registro_atem.attivo)
+    return ["rosso", "ATEM CUT LOG STOPPED", "no cuts are being logged: the recorder keeps trying to start it again. The tracks are recorded all the same"];
+  if (atemVivo()) { atemMutoDa = 0; return null; }
+  if (!atemMutoDa) atemMutoDa = Date.now();
+  if (Date.now() - atemMutoDa < 6000 || durataSecondi() < 8) return null;
+  return atemVisto === S.cartella
+    ? ["rosso", "ATEM NOT RESPONDING", "no cuts are logged until " + i.atem + " answers again: check its network cable"]
+    : ["giallo", "ATEM NOT RESPONDING", i.atem + " has not answered since REC: no cuts are logged, in Resolve you get the multicam clip without cuts"];
 }
 
 // ============================================================ sistema: il carico vero di questa macchina
@@ -2055,7 +2116,8 @@ function esitoRec() {
     ctlMotivo = "semaforo";
     $("ctl-titolo").textContent = "Pre-REC checks";
     $("ctl-errore").textContent = "A check is red. You can record anyway, knowing this.";
-    $("ctl-voci").innerHTML = S.controlli.map(c => `<div class="ctl-voce ${c.esito}"><i></i><span>${html(c.testo)}</span></div>`).join("");
+    $("ctl-voci").innerHTML = S.controlli.map(c => `<div class="ctl-voce ${c.esito}"><i></i><span>${html(c.testo)}</span>${c.azione === "windows-update" ? '<button class="piccolo ctl-agg">Open Windows Update</button>' : ""}</div>`).join("");
+    $("ctl-voci").querySelectorAll(".ctl-agg").forEach(b => b.onclick = apriAggiornamenti);
     $("ctl").classList.add("aperto");
   } else avviso("Did not start: " + S.errore);
 }
@@ -2079,20 +2141,21 @@ $("stop").addEventListener("pointerdown", () => {
 // PROGETTO lo rifà. 16 novembre 2026: con Resolve chiuso la pagina restava su «in costruzione».
 let prjVisto = null;
 function progettoNonCreato() {
-  if (!S || S.progetto_stato !== 3 || !S.cartella) return;
-  const chiave = S.cartella + "|" + S.progetto;
+  // mai sopra una registrazione in corso: se il progetto di un'altra cartella non nasce, si dice allo STOP
+  if (!S || S.progetto_stato !== 3 || !S.progetto_cartella || inRegistrazione()) return;
+  const chiave = S.progetto_cartella + "|" + S.progetto;
   if (chiave === prjVisto) return;
   prjVisto = chiave;
   $("prj-motivo").textContent = S.progetto;
   $("prj").classList.add("aperto");
 }
-async function creaProgetto() {
+async function creaProgetto(cartella) {
   $("prj").classList.remove("aperto");
-  const j = await chiedi("/progetto");
+  const j = await chiedi("/progetto" + (cartella ? "?cartella=" + enc(cartella) : ""));
   if (j.errore) avviso(j.errore);
 }
-$("progetto").onclick = creaProgetto;
-$("prj-crea").onclick = creaProgetto;
+$("progetto").onclick = () => creaProgetto("");
+$("prj-crea").onclick = () => creaProgetto(S && S.progetto_cartella);
 $("prj-chiudi").onclick = () => $("prj").classList.remove("aperto");
 
 // marker: il tasto, Invio nel testo, M fuori dai campi

@@ -9,11 +9,11 @@ registrazione interrotta.
 SOLA LETTURA: registrazione.json, rapporto.txt, marker.csv, atem-tagli.json o tagli.csv, progetto.json,
 la prima riga di atem.jsonl e le grandezze dei file. Non apre i MOV.
 """
-import argparse, json, os, re, sys, time
+import argparse, csv, json, os, re, sys, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # il Python del pacchetto non guarda la cartella dello script
-from cadenza import Cadenza
+from cadenza import Cadenza, leggi_registrazione
 
 IN_CORSO = ("RECORDING IN PROGRESS.txt", "REGISTRAZIONE IN CORSO.txt")
 RIGA = re.compile(r"^(.*?): received (\d+) written (\d+) filled (\d+) black (\d+) discarded (\d+) dropped in queue (\d+)")
@@ -30,12 +30,12 @@ def righe_csv(p):
 def dal_csv(d):
     """Per una registrazione senza registrazione.json, cioè interrotta: timecode del primo e dell'ultimo
     fotogramma scritto e durata, dal CSV dei fotogrammi del primo MOV. Legge l'inizio e gli ultimi 8 KB."""
-    csv = sorted(p for p in d.glob("*.csv") if (d / (p.stem + ".mov")).exists())
-    if not csv:
+    tracce = sorted(p for p in d.glob("*.csv") if (d / (p.stem + ".mov")).exists())
+    if not tracce:
         return None
     scritto = lambda r: r.rstrip().endswith(";scritto") and r.count(";") >= 8
     primo = None
-    with csv[0].open(encoding="utf-8", errors="replace") as f:
+    with tracce[0].open(encoding="utf-8", errors="replace") as f:
         for k, r in enumerate(f):
             if scritto(r):
                 primo = r.split(";")
@@ -44,7 +44,7 @@ def dal_csv(d):
                 break
     if not primo:
         return None
-    with csv[0].open("rb") as f:
+    with tracce[0].open("rb") as f:
         f.seek(0, 2)
         f.seek(max(0, f.tell() - 8192))
         coda = f.read().decode("utf-8", "replace").splitlines()
@@ -72,15 +72,14 @@ def una(d):
     # riparata: il segno non c'è più e gli originali sono in «interrotti» (ripara.h); se no aspetta l'apertura
     riparata = interrotta and not any((d / n).exists() for n in IN_CORSO) and (d / "interrotti").is_dir()
     voce = {"nome": d.name, "percorso": str(d), "interrotta": interrotta, "riparata": riparata}
-    j = {}
-    if reg.exists():
-        try:
-            j = json.loads(reg.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            j = {}
+    j = leggi_registrazione(d)
+    if reg.exists() and not j:
+        voce["rovinata"] = "registrazione.json cannot be read: the length and the format are missing here, the files are not touched"
+    # un elenco delle tracce scritto a metà o corretto a mano non deve far sparire la registrazione (9.107)
+    tracce = [t for t in j.get("tracce") or [] if isinstance(t, dict)] if isinstance(j.get("tracce"), list) else []
     cad = Cadenza.da_registrazione(d)
     voce.update({"modo": j.get("modo", ""), "inizio": j.get("inizio", ""), "fine": j.get("fine", ""),
-                 "tracce": len(j.get("tracce", [])), "hyperdeck": bool(j.get("hyperdeck"))})
+                 "tracce": len(tracce), "hyperdeck": bool(j.get("hyperdeck"))})
     durata = None
     try:
         if voce["inizio"] and voce["fine"]:
@@ -88,7 +87,7 @@ def una(d):
     except Exception:
         durata = None
     voce["durata_s"] = None if durata is None else round(durata / cad.fps, 2)
-    if not reg.exists():
+    if not j:
         try:
             c = dal_csv(d)
         except OSError:
@@ -113,9 +112,9 @@ def una(d):
     # l'ora di partenza: la prima riga del registro dell'ATEM, se c'è, altrimenti il primo MOV creato
     inizio = None
     try:
-        with (d / "atem.jsonl").open(encoding="utf-8") as f:
-            inizio = json.loads(f.readline()).get("inizio_epoch")
-    except (OSError, ValueError, AttributeError):
+        with (d / "atem.jsonl").open(encoding="utf-8", errors="replace") as f:
+            inizio = float(json.loads(f.readline()).get("inizio_epoch") or 0)
+    except (OSError, ValueError, AttributeError, TypeError):
         pass
     inizio = inizio or creato or (reg.stat().st_mtime if reg.exists() else d.stat().st_mtime)
     voce["avvio"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(inizio))
@@ -136,8 +135,8 @@ def una(d):
         pass
     voce.update({"persi": persi, "neri": neri, "marker": righe_csv(d / "marker.csv")})
     # le tracce una per una, per la tabella di Review: nell'ordine di registrazione.json, o dei file se manca
-    nomi = [t.get("file", "") for t in j.get("tracce", [])] or sorted(pesi)
-    porte = {t.get("file", ""): t.get("porta", "") for t in j.get("tracce", [])}
+    nomi = [t.get("file", "") for t in tracce] or sorted(pesi)
+    porte = {t.get("file", ""): t.get("porta", "") for t in tracce}
     voce["dettaglio"] = [dict({"file": n + ".mov", "byte": pesi.get(n)},
                               **(conti.get(n) or conti.get(porte.get(n, "")) or {})) for n in nomi if n]
     # i tagli dell'ATEM: quelli dal vivo (beta 12), o quelli del progetto
@@ -146,11 +145,13 @@ def una(d):
         t = json.loads((d / "atem-tagli.json").read_text(encoding="utf-8")).get("tagli", [])
         tagli = sum(1 for x in t if x.get("tipo") == "cut")
         dissolvenze = sum(1 for x in t if x.get("tipo") == "mix")
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError, TypeError):
         try:
-            tipi = [r.split(";")[1] for r in (d / "tagli.csv").open(encoding="utf-8", errors="replace") if r.count(";") >= 2][1:]
+            with (d / "tagli.csv").open(encoding="utf-8", errors="replace", newline="") as f:
+                # la quarta colonna da destra: un timecode drop-frame senza virgolette spezza la prima (9.80)
+                tipi = [r[-4] for r in csv.reader(f, delimiter=";") if len(r) > 4]
             tagli, dissolvenze = tipi.count("cut"), tipi.count("mix")
-        except OSError:
+        except (OSError, csv.Error):
             pass
     voce.update({"tagli": tagli, "dissolvenze": dissolvenze, "registro_atem": (d / "atem.jsonl").exists()})
     # il progetto Resolve
@@ -159,12 +160,25 @@ def una(d):
         p = json.loads((d / "progetto.json").read_text(encoding="utf-8"))
         if p.get("resolve") is not False:   # False: allo STOP solo i file per il montaggio, niente Resolve (9.104)
             progetto, testo = ("built" if p.get("ok") else "failed"), p.get("testo", "")
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):
         if any(e.suffix.lower() == ".drp" for e in d.iterdir() if e.is_file()):
             progetto = "built"
     voce.update({"progetto": progetto, "progetto_testo": testo,
                  "premiere": (d / "Edit - ATEM cuts - Premiere.xml").exists()})
     return voce
+
+
+def illeggibile(d, e):
+    """La riga di una registrazione che non si riesce a leggere: si vede, con il perché, e non nasconde le altre."""
+    try:
+        quando = d.stat().st_mtime
+    except OSError:
+        quando = 0
+    return {"nome": d.name, "percorso": str(d), "interrotta": False, "riparata": False, "modo": "", "inizio": "", "fine": "",
+            "tracce": 0, "hyperdeck": False, "durata_s": None, "byte": 0, "mov": 0, "persi": None, "neri": None, "marker": None,
+            "dettaglio": [], "tagli": None, "dissolvenze": None, "registro_atem": False, "progetto": "none",
+            "progetto_testo": "", "premiere": False, "rovinata": f"this recording could not be read ({type(e).__name__}: {e})",
+            "avvio": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(quando)), "_ordine": quando}
 
 
 def main():
@@ -186,8 +200,8 @@ def main():
     for e in figli:
         try:
             x = una(Path(e.path))
-        except OSError:
-            x = None
+        except Exception as err:
+            x = illeggibile(Path(e.path), err)
         if x:
             v.append(x)
     v.sort(key=lambda x: x["_ordine"], reverse=True)

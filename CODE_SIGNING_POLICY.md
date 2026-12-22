@@ -21,9 +21,12 @@ All accounts with access to this repository and to the signing service use multi
 This program will not transfer any information to other networked systems unless specifically requested
 by the user or the person installing or operating it.
 
-In detail: on the local network the recorder talks only to the ATEM switcher and HyperDeck addresses the
-user enters, and serves its own page on the same computer. It never connects to the internet by itself.
+In detail: on the local network the recorder talks to the ATEM switcher and HyperDeck addresses in its
+settings. If one of the two is empty, when the recorder opens it looks for that device among the addresses of
+the local network and uses the first one it finds: this sends no data about the user or the computer. The
+recorder serves its own page on port 8811, reachable from the other computers of the same network if Windows
+Firewall allows it, for markers from a control surface. It never connects to the internet by itself.
 The test report is created only when the user presses *Test report…*; the user sees its content, it is
 saved on the user's Desktop, and the user decides whether to send it, by email or by uploading it to the
-developer's Filemail page, which the program opens in the web browser only when the user presses *Open upload page*. It contains no video, no IP addresses, no computer or user names and
-no file paths.
+developer's Filemail page, which the program opens in the web browser only when the user presses *Open upload page*. It contains no video, no IP addresses, no computer or user names,
+no file paths, no recording, source or file names and no marker text.

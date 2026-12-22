@@ -21,7 +21,7 @@ struct Stato {
     ComPtr<ICoreWebView2Controller> ctl;
     ComPtr<ICoreWebView2> vista;
     std::function<Finestra::Blocco()> perche_no;
-    std::function<void()> ferma;
+    std::function<void()> ferma, spegni;
     std::atomic<bool>* chiusa = nullptr;
 };
 
@@ -66,6 +66,20 @@ LRESULT CALLBACK procedura(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case CHIUDI_SENZA_CHIEDERE:
         DestroyWindow(h);
         return 0;
+    case WM_QUERYENDSESSION:
+        // Spegnimento, riavvio o uscita dell'utente mentre si registra: Windows si ferma e mostra il motivo.
+        if (s && s->perche_no) {
+            if (const Finestra::Blocco b = s->perche_no(); !b.perche.empty()) {
+                ShutdownBlockReasonCreate(h, largo(b.perche).c_str());
+                std::printf("⚠ Windows asked to shut down: %s\n", b.perche.c_str());
+                return FALSE;
+            }
+        }
+        return TRUE;
+    case WM_ENDSESSION:
+        if (wp && s && s->spegni) s->spegni();       // «spegni comunque»: restano pochi secondi, si chiudono i file
+        else if (!wp) ShutdownBlockReasonDestroy(h);
+        return 0;
     case WM_DESTROY:
         if (s && s->ctl) s->ctl->Close();
         PostQuitMessage(0);
@@ -82,9 +96,10 @@ Finestra::~Finestra() {
 }
 
 void Finestra::apri(const std::string& url, const std::wstring& cartella_dati, std::function<Blocco()> perche_no,
-                    std::function<void()> ferma) {
+                    std::function<void()> ferma, std::function<void()> spegni) {
     perche_no_ = std::move(perche_no);
     ferma_ = std::move(ferma);
+    spegni_ = std::move(spegni);
     filo_ = std::thread(&Finestra::lavora, this, url, cartella_dati);
 }
 
@@ -114,6 +129,7 @@ void Finestra::lavora(std::string url, std::wstring cartella_dati) {
     Stato stato;
     stato.perche_no = perche_no_;
     stato.ferma = ferma_;
+    stato.spegni = spegni_;
     stato.chiusa = &chiusa_;
     SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&stato));
     hwnd_ = h;

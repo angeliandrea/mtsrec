@@ -19,7 +19,7 @@ import argparse, csv, datetime, io, json, os, re, sys, uuid, zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from cadenza import Cadenza, righe_csv_traccia
+from cadenza import Cadenza, leggi_registrazione, righe_csv_traccia
 
 DATI = Path(os.environ.get("USERPROFILE", ".")) / "mtsrec"
 if not DATI.exists() and DATI.with_name("WinISORecorder").exists():   # fino alla 0.9 beta 5
@@ -47,11 +47,30 @@ def en(v):
 
 
 # ------------------------------------------------------------------ cosa si toglie
+# I nomi che l'ATEM ha di fabbrica, e le parole del rapporto: toglierli lo renderebbe solo illeggibile.
+DI_FABBRICA = re.compile(r"(?:camera|cam|input|in|color|media player|key|aux|auxiliary|output|m/e|supersource|super source|"
+                         r"clean feed|direct)?\s*\d+(?:\s*(?:fill|key|pgm|prev|pvw|mask|program|preview|direct))*|"
+                         r"black|bars|colou?r bars|program|preview|audio|video|hdmi|sdi|tracks?|frames?|recording|input|signal|"
+                         r"atem|hyperdeck|decklink|resolve", re.I)
+# Le righe che fino alla beta 14 il registratore scriveva nei registri coi nomi delle sorgenti, delle registrazioni
+# e dei file, e coi testi dei marker (sezione 9.107). Dalla beta 15 non li scrive più, ma i registri vecchi restano.
+NEI_REGISTRI = [
+    (re.compile(r"(AUX +\d+) \(.*?\)(?=:)"), r"\1"),
+    (re.compile(r"(← AUX \d+) ← .*?(?=  \(no signal|$)", re.M), r"\1"),
+    (re.compile(r"(marker \d+ at [\d:;.]+, \w+) \".*\""), r"\1"),
+    (re.compile(r'(interrupted recording )".*?"(?=:)'), r"\1<name>"),
+    (re.compile(r'(⚠ )".*?"(?=: repair)'), r"\1<name>"),
+    (re.compile(r"^((?:\d\d:\d\d:\d\d\.\d{3}  )?).*?(?=: (?:unreadable, left|intact, |no complete frame|MOV from |WAV from |verified|⚠ VERIFICATION))",
+                re.M), r"\1<file>"),
+]
+
+
 class Pulitore:
     """Toglie da un testo indirizzi, nomi del computer e dell'utente, percorsi e nomi scelti dal tester."""
 
     def __init__(self):
         self.coppie = []
+        self.nomi = []           # i nomi delle sorgenti, tolti solo come parole intere
         for var, segno in (("USERNAME", "<user>"), ("COMPUTERNAME", "<computer>"), ("USERDOMAIN", "<domain>")):
             v = os.environ.get(var, "")
             if len(v) >= 3:
@@ -64,12 +83,23 @@ class Pulitore:
         if testo and len(testo) >= 2:
             self.coppie.append((testo, segno))
 
+    def aggiungi_sorgente(self, nome):
+        """Il nome di un ingresso dell'ATEM: può essere quello di una persona. Restano quelli di fabbrica, che non
+        dicono niente, e le parole che il rapporto usa per conto suo."""
+        nome = str(nome or "").strip()
+        if len(nome) >= 2 and not DI_FABBRICA.fullmatch(nome) and not any(nome == v for v in self.nomi):
+            self.nomi.append(nome)
+
     def __call__(self, s):
         if not isinstance(s, str):
             return s
+        for schema, posto in NEI_REGISTRI:
+            s = schema.sub(posto, s)
         # i più lunghi prima: un percorso contiene il nome dell'utente
         for v, segno in sorted(self.coppie, key=lambda c: -len(c[0])):
             s = re.sub(re.escape(v), segno, s, flags=re.I)
+        for v in sorted(self.nomi, key=len, reverse=True):
+            s = re.sub(r"(?<!\w)" + re.escape(v) + r"(?!\w)", "<source>", s, flags=re.I)
         s = re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?\b", "<IP>", s)
         s = re.sub(r"\b[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}\b", "<MAC>", s, flags=re.I)
         # un percorso va fino all'ultima barra della riga anche attraverso gli spazi, poi fino al primo spazio
@@ -170,7 +200,7 @@ def durata_testo(fotogrammi, cad):
 def modello_atem(cartella):
     """Il nome del modello dal pacchetto _pin del registro dell'ATEM: è un dato del prodotto, non della rete."""
     try:
-        with open(cartella / "atem.jsonl", encoding="utf-8") as f:
+        with open(cartella / "atem.jsonl", encoding="utf-8", errors="replace") as f:
             for k, riga in enumerate(f):
                 if k > 400:
                     break
@@ -186,7 +216,7 @@ def connessione_atem(cartella):
     """Come è andata la connessione all'ATEM durante la registrazione (sezione 9.100): comandi, stato
     iniziale completo o no, fin quando sono arrivati, silenzi e riagganci. Solo conti, niente indirizzi."""
     try:
-        f = open(cartella / "atem.jsonl", encoding="utf-8")
+        f = open(cartella / "atem.jsonl", encoding="utf-8", errors="replace")
     except OSError:
         return None
     comandi, incm, silenzi, fine, t0, primo, ultimo = 0, 0, 0, None, None, None, None
@@ -220,7 +250,7 @@ def connessione_atem(cartella):
 def conta_tagli(cartella):
     tagli = dissolvenze = 0
     try:
-        with open(cartella / "tagli.csv", encoding="utf-8") as f:
+        with open(cartella / "tagli.csv", encoding="utf-8", errors="replace") as f:
             for r in csv.reader(f, delimiter=";"):
                 if len(r) > 4:   # il tipo è la quarta colonna da destra, anche se un timecode
                     t = r[-4]    # drop-frame senza virgolette ha spezzato la prima (9.80)
@@ -233,7 +263,7 @@ def conta_tagli(cartella):
 
 def conta_righe(f):
     try:
-        with open(f, encoding="utf-8") as x:
+        with open(f, encoding="utf-8", errors="replace") as x:
             return max(0, sum(1 for r in x if r.strip()) - 1)
     except OSError:
         return None
@@ -335,7 +365,7 @@ def parte_impostazioni(p):
 def parte_mappa(p):
     """La mappa porta → aux (mappa_porte.py): senza l'indirizzo dell'ATEM e senza i nomi delle sorgenti."""
     m = leggi_json(DATI / "porte.json")
-    if not m:
+    if not isinstance(m, dict):
         return ["INPUT MAP", "  Not made: no input linked to an ATEM aux."], None
     porte = sorted((m.get("porte") or {}).items(), key=lambda x: x[1].get("aux", 0))
     righe = ["INPUT MAP", f"  Made {str(m.get('creata', '?'))[:16].replace('T', ' ')}, {len(porte)} inputs linked to an ATEM aux"]
@@ -388,15 +418,31 @@ def registrazioni(ultima):
     return viste[:MAX_REGISTRAZIONI]
 
 
+def nomi_sorgenti(p, cartella=None):
+    """Dice al pulitore i nomi degli ingressi dell'ATEM: dalla mappa delle porte e dai registri di una registrazione."""
+    m = leggi_json((cartella or DATI) / "porte.json")
+    if isinstance(m, dict) and isinstance(m.get("aux_allora"), dict):
+        for x in m["aux_allora"].values():
+            p.aggiungi_sorgente(x.get("nome") if isinstance(x, dict) else "")
+    t = leggi_json(cartella / "atem-tagli.json") if cartella else None
+    if isinstance(t, dict) and isinstance(t.get("nomi"), dict):
+        for x in t["nomi"].values():
+            p.aggiungi_sorgente(x)
+
+
 def parte_registrazione(n, cartella, p):
-    r = leggi_json(cartella / "registrazione.json") or {}
+    r = leggi_registrazione(cartella)
     fps = Cadenza.da_registrazione(cartella)          # dal 18 novembre 2026 anche 29,97 e 59,94 (sezione 9.79)
     # prima il percorso intero e la cartella di destinazione: coi soli nomi un percorso con gli spazi restava
     # scoperto a metà nei registri, «<path> ISO - prove\...\recording 1» (trovato il 18 novembre 2026)
     p.aggiungi(str(cartella), f"<recording {n} folder>")
     p.aggiungi(str(cartella.parent), "<destination>")
     p.aggiungi(cartella.name, f"recording {n}")
-    tracce = r.get("tracce", [])
+    nomi_sorgenti(p, cartella)
+    if not r:
+        return [f"RECORDING {n}", "  registrazione.json cannot be read: damaged or incomplete"], {
+            "rapporto.txt": p(leggi_testo(cartella / "rapporto.txt"))}
+    tracce = [t for t in r.get("tracce") or [] if isinstance(t, dict)] if isinstance(r.get("tracce"), list) else []
     # i nomi dei file possono essere nomi di sorgenti o di persone: nel rapporto resta la porta
     for t in tracce:
         if t.get("file") and t.get("file") != t.get("porta"):
@@ -469,13 +515,14 @@ def parte_registrazione(n, cartella, p):
 # ------------------------------------------------------------------ il rapporto
 def componi(versione, ultima):
     p = Pulitore()
+    nomi_sorgenti(p)
     rid = identificativo()
     ora = datetime.datetime.now()
     testa = [f"Multicam Timecode Sync Recorder test report",
              f"Version {versione}, report ID {rid}, created {ora:%Y-%m-%d %H:%M}",
              "",
              "This report contains no video, no IP addresses, no computer or user names and no file paths.",
-             "Recording and source names are replaced with the DeckLink port names.",
+             "Recording, source and file names are replaced or removed, and the text of the markers is left out.",
              ""]
     righe_m, macchina = parte_macchina(p)
     righe_i, imp = parte_impostazioni(p)
@@ -488,8 +535,8 @@ def componi(versione, ultima):
     for n, c in enumerate(regs, 1):
         try:
             righe, allegati = parte_registrazione(n, c, p)
-        except OSError as e:
-            righe, allegati = [f"RECORDING {n}", f"  could not be read: {p(str(e))}"], {}
+        except Exception as e:         # una registrazione rovinata si dice e non ferma il rapporto (sezione 9.107)
+            righe, allegati = [f"RECORDING {n}", f"  could not be read: {type(e).__name__}: {p(str(e))}"], {}
         corpo += righe + [""]
         for k, v in allegati.items():
             file[f"recording {n}/{k}"] = v

@@ -61,19 +61,22 @@ def leggi_multicorder(percorso, cartella=None):
 
 def scrivi_fcpxml(camere, tagli, uscita, nome="Edit from ATEM cuts",
                   multicamera="Multicam", programma=1, nomi_angoli=None, tc_inizio=None,
-                  larghezza=1920, altezza=1080, interlacciato=False):
+                  larghezza=1920, altezza=1080, interlacciato=False, fine=None):
     """tagli: lista di (fotogramma, numero file, transizione, durata, nota).
 
     Il fotogramma e' il punto in cui il pezzo comincia sulla timeline del multicorder.
     Per una dissolvenza e' il centro: Resolve la stende per meta' prima e meta' dopo.
     tc_inizio: timecode della timeline e della multicamera, in fotogrammi; senza, 01:00:00:00.
     mtsrec passa quello dell'ATEM, così la timeline segna l'ora della diretta.
+    fine: dove finisce la timeline, in fotogrammi. Senza, dove finisce la clip più lunga; il registratore lo
+    dà, perché una clip HyperDeck andata avanti dopo lo STOP allungava la timeline di un'ora (sezione 9.107).
     """
     TC = CAD.da_testo("01:00:00:00") if tc_inizio is None else tc_inizio
     fmt_tc = "DF" if CAD.drop else "NDF"
     nomi_angoli = nomi_angoli or {}
-    fine = max(c["inizio"] + c["durata"] for c in camere.values())
-    tagli = sorted(tagli)
+    if fine is None:
+        fine = max(c["inizio"] + c["durata"] for c in camere.values())
+    tagli = [x for x in sorted(tagli, key=lambda x: x[0]) if x[0] < fine]      # solo per tempo: a parità resta l'ordine
 
     root = ET.Element("fcpxml", version="1.10")
     res = ET.SubElement(root, "resources")
@@ -85,12 +88,12 @@ def scrivi_fcpxml(camere, tagli, uscita, nome="Edit from ATEM cuts",
 
     # prima le camere, poi il programma: l'ordine degli angoli e' quello della multicamera
     # c["tc"] e' il timecode del primo fotogramma del file: zero per il multicorder di vMix,
-    # quello dell'ATEM per i file di mtsrec. c["audio"] falso per i file senza audio.
+    # quello dell'ATEM per i file di mtsrec. c["audio"] falso per i file senza audio, c["canali"] quanti ne hanno.
     ordine = [n for n in sorted(camere) if n != programma] + ([programma] if programma in camere else [])
     for i, n in enumerate(ordine, 1):
         c = camere[n]
         c["asset"] = f"a{i}"
-        audio = {"hasAudio": "1", "audioSources": "1", "audioChannels": "2"} if c.get("audio", True) else {"hasAudio": "0"}
+        audio = {"hasAudio": "1", "audioSources": "1", "audioChannels": str(c.get("canali") or 2), "audioRate": "48000"} if c.get("audio", True) else {"hasAudio": "0"}
         asset = ET.SubElement(res, "asset", id=c["asset"], name=c["nome"], start=t(c.get("tc", 0)),
                               duration=t(c["durata"]), hasVideo="1", format="r0", **audio)
         ET.SubElement(asset, "media-rep", kind="original-media",
@@ -107,8 +110,16 @@ def scrivi_fcpxml(camere, tagli, uscita, nome="Edit from ATEM cuts",
         # inizio negativo: la clip comincia prima della multicamera, come quella dell'HyperDeck
         # che parte un attimo prima delle tracce; se ne usa solo la parte da lì in avanti
         salta = max(0, -c["inizio"])
-        ET.SubElement(ang, "asset-clip", ref=c["asset"], name=c["nome"], format="r0", tcFormat=fmt_tc,
-                      offset=t(max(0, c["inizio"])), start=t(c.get("tc", 0) + salta), duration=t(c["durata"] - salta))
+        posto = {"offset": t(max(0, c["inizio"])), "start": t(c.get("tc", 0) + salta), "duration": t(c["durata"] - salta)}
+        if c.get("audio", True) and (c.get("canali") or 2) > 2:
+            # Con 8 o 16 canali l'asset-clip in Resolve portava solo il primo, a sinistra: la coppia del programma,
+            # 1 e 2, va chiesta così (misurato sull'audio esportato da Resolve 21.2.1, sezione 9.107)
+            clip = ET.SubElement(ang, "clip", name=c["nome"], format="r0", tcFormat=fmt_tc, **posto)
+            dentro = {"ref": c["asset"], "offset": posto["start"], "start": posto["start"], "duration": posto["duration"]}
+            video = ET.SubElement(clip, "video", **dentro)
+            ET.SubElement(video, "audio", lane="-1", srcCh="1, 2", outCh="L, R", role="dialogue", **dentro)
+        else:
+            ET.SubElement(ang, "asset-clip", ref=c["asset"], name=c["nome"], format="r0", tcFormat=fmt_tc, **posto)
 
     lib = ET.SubElement(root, "library")
     ev = ET.SubElement(lib, "event", name=nome)

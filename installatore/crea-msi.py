@@ -50,7 +50,9 @@ def versione():
     m = re.fullmatch(r"(\d+)\.(\d+)(?: beta (\d+))?", t)
     if not m:
         sys.exit(f"VERSIONE.txt: «{t}» is not like «0.9 beta 6» or «1.0»")
-    numeri = f"{m[1]}.{m[2]}.{m[3] or 0}"
+    # The final release must be higher than its betas, or Windows takes it for an older one: «0.9» is 0.9.1000.
+    # Same rule in CMakeLists.txt.
+    numeri = f"{m[1]}.{m[2]}.{m[3] or 1000}"
     return t, numeri, t.replace(" ", "-")
 
 

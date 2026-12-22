@@ -12,6 +12,11 @@ li rimandava più. Persi durante lo stato iniziale, se ne andava anche InCm e ne
 contato. Ora un pacchetto fuori ordine si scarta senza conferma e l'ATEM lo rimanda. Se durante una
 registrazione l'ATEM tace 3 secondi il registro si riaggancia da capo, e lo annota.
 
+Dalla beta 15 (sezione 9.107) registrando non si ferma più da solo: un errore di rete vale come un silenzio
+(un ATEM spento a Windows risponde 10054, non tace), un file occupato si riscrive al giro dopo, un comando
+storto si annota e si salta. Se lo stesso script viene ucciso il registratore lo rilancia, e lui continua il
+registro e i tagli che trova invece di ricominciarli. La regola dei pacchetti sta in sessione_atem.py.
+
 Dalla beta 12 tiene anche lo stato dal vivo per la pagina del registratore (sezione 9.93):
     --vivo FILE    programma, anteprima, mix e aux del M/E 1, riscritto a ogni cambio e ogni secondo
     --tagli FILE   i tagli e le dissolvenze dall'aggancio in poi, coi nomi delle sorgenti
@@ -28,45 +33,67 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # il Python del pacchetto non guarda la cartella dello script
 from cadenza import Cadenza
+from sessione_atem import PRESO, RIFIUTATO, SALUTATO, Ricevitore, aggancia
+import sessione_atem
 
-PORTA = 9910
 EVENTI = ("PrgI", "PrvI", "TrPs", "TlIn", "TlSr")
-ID_MAX = 0x8000                 # i numeri dei pacchetti dell'ATEM girano a 15 bit
-BUFFER = 4 << 20                # ricezione: lo stato iniziale di un Constellation 4K supera gli 11.000 comandi
 RIAGGANCIO = 3.0                # secondi di silenzio dopo cui, registrando, si aggancia da capo
-
-
-def pacchetto(flag, sessione, ack=0, id_locale=0, dati=b""):
-    return struct.pack(">HHHHHH", (flag << 11) | (12 + len(dati)), sessione, ack, 0, 0, id_locale) + dati
-
-
-def piu_vecchio(a, b):
-    """True se il pacchetto a viene prima di b, contando il giro dei 15 bit."""
-    return a != b and (b - a) % ID_MAX < ID_MAX // 2
-
-
-def aggancia(ip):
-    """Un socket nuovo, quindi una porta nuova, e il saluto: l'ATEM risponde con una sessione nuova."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.settimeout(0.5)
-    try:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, BUFFER)
-    except OSError:
-        pass
-    s.sendto(pacchetto(0x02, 0x53AB, dati=bytes([1, 0, 0, 0, 0, 0, 0, 0])), (ip, PORTA))
-    return s
+ATTESA_PRGI = 4                 # fotogrammi entro cui, a mix finito, deve arrivare il PrgI: se no è stato annullato
 
 
 def scrivi_subito(percorso, dati):
-    """Il file intero o niente: la pagina non deve mai leggere mezzo JSON. False se il lettore lo tiene aperto."""
+    """Il file intero o niente: la pagina non deve mai leggere mezzo JSON. False se qualcuno tiene aperto
+    il file o il suo .tmp, per esempio un antivirus: si riprova al giro dopo."""
     tmp = percorso + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(json.dumps(dati, ensure_ascii=False, separators=(",", ":")))
     try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(dati, ensure_ascii=False, separators=(",", ":")))
         os.replace(tmp, percorso)
         return True
     except OSError:
         return False
+
+
+class Diario:
+    """atem.jsonl. Quello che il disco non prende resta in coda e si riscrive al giro dopo."""
+
+    def __init__(self, percorso):
+        self.ripresa = os.path.exists(percorso) and os.path.getsize(percorso) > 0
+        self.f = open(percorso, "ab", buffering=0)
+        self.coda, self.scaricato, self.errore = bytearray(), time.monotonic(), ""
+        if self.ripresa:
+            self.coda += b"\n"                  # il registro di prima può finire a metà di una riga
+
+    def riga(self, **campi):
+        self.coda += json.dumps(campi).encode("ascii") + b"\n"
+
+    def scarica(self, forza=False):
+        ora = time.monotonic()
+        if not self.coda or (not forza and ora - self.scaricato < 0.25):
+            return
+        self.scaricato = ora
+        try:
+            n = self.f.write(self.coda)
+            del self.coda[:n or 0]
+            self.errore = ""
+        except OSError as e:
+            if not self.errore:
+                print("ATEM log: cannot write to the drive:", e, flush=True)
+            self.errore = f"cut log not written: {e.strerror or e}"
+
+
+def durata_dichiarata(rimasti, cad):
+    """La durata di una dissolvenza dai fotogrammi rimasti che l'ATEM scrive nel primo TrPs. Sopra i 30 al
+    secondo l'ATEM conta un fotogramma su due, come nel Time: a 59,94 ne dichiara 29 per un mix di 60."""
+    return (rimasti + 1) * (2 if cad.fps > 45 else 1)
+
+
+def durata_mix(ns, periodo, dichiarata):
+    """La durata vera, dal primo TrPs al PrgI che chiude il mix, più uno come nella regola della sezione 9.48.
+    Vale anche per la leva a mano e per un mix troncato con un CUT. Entro due fotogrammi si tiene quella
+    dichiarata: la differenza è solo il viaggio in rete dei due pacchetti."""
+    vera = round(ns / periodo) + 1
+    return dichiarata if abs(vera - dichiarata) <= 2 else max(vera, 1)
 
 
 class Vivo:
@@ -78,6 +105,9 @@ class Vivo:
         self.periodo = 1e9 / cad.fps
         self.pgm = self.pvw = None          # quello che dice l'ATEM, per il tally
         self.programma = None               # quello che usa la regola dei tagli, come in tagli_da_atem.py
+        self.prima_del_mix = None           # per tornare indietro se la transizione si annulla
+        self.mix_da = 0                     # quando è cominciata, in perf_ns
+        self.finito_da = None               # il TrPs a zero arrivato senza il suo PrgI: se non segue, è annullata
         self.mix, self.stile, self.pronto, self.muto = False, 0, False, False
         self.aux, self.nomi, self.tagli = {}, {}, []
         self.n_cut = self.n_mix = self.rev = 0
@@ -86,6 +116,21 @@ class Vivo:
         self.scritto = self.scritti_tagli = 0.0
         self.cambiato = self.tagli_cambiati = True
         self.errore = ""
+
+    def riprendi(self):
+        """I tagli già scritti nella cartella, quando il registratore rilancia lo script a metà registrazione."""
+        try:
+            with open(self.file_tagli, encoding="utf-8") as f:
+                j = json.load(f)
+            self.tagli = list(j["tagli"])
+            self.nomi = {int(k): v for k, v in j["nomi"].items()}
+            self.rev, self.pgm0 = int(j["rev"]) + 1, j["pgm0"]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return
+        self.n_cut = sum(1 for x in self.tagli if x.get("tipo") == "cut")
+        self.n_mix = len(self.tagli) - self.n_cut
+        self.programma = self.tagli[-1]["s"] if self.tagli else self.pgm0
+        self.pronto = self.programma is not None     # così un programma cambiato intanto conta come un taglio
 
     def _x(self, t, nel_pacchetto):
         if nel_pacchetto is not None:
@@ -97,7 +142,8 @@ class Vivo:
 
     def _taglio(self, tipo, durata, sorgente, t, nel_pacchetto):
         x = self._x(t, nel_pacchetto)
-        self.tagli.append({"tc": None if x is None else (x + 2) % self.cad.giorno, "tipo": tipo, "d": durata, "s": sorgente})
+        # t: l'istante d'arrivo in µs. Serve alla pagina quando i file non portano il timecode dell'ATEM (sezione 9.108)
+        self.tagli.append({"tc": None if x is None else (x + 2) % self.cad.giorno, "tipo": tipo, "d": durata, "s": sorgente, "t": t // 1000})
         if tipo == "cut":
             self.n_cut += 1
         else:
@@ -105,8 +151,21 @@ class Vivo:
         self.rev += 1
         self.tagli_cambiati = True
 
+    def annulla_se_scaduto(self, t):
+        """La transizione è finita e il PrgI non è arrivato: la leva è tornata indietro, in onda c'è la camera di prima."""
+        if self.finito_da is None or (t is not None and t - self.finito_da <= ATTESA_PRGI * self.periodo):
+            return
+        self.mix, self.finito_da, self.programma = False, None, self.prima_del_mix
+        if self.tagli and self.tagli[-1]["tipo"] == "mix":
+            self.tagli.pop()
+            self.n_mix -= 1
+            self.rev += 1
+            self.tagli_cambiati = True
+        self.cambiato = True
+
     def pacchetto(self, comandi, t):
         """comandi: (nome, dati) di un pacchetto, nell'ordine; t: l'istante di arrivo."""
+        self.annulla_se_scaduto(t)
         nel_pacchetto, eventi = None, False
         for c, b in comandi:
             if c == "Time" and len(b) >= 4:
@@ -138,17 +197,23 @@ class Vivo:
                 s = struct.unpack(">H", b[2:4])[0]
                 if self.pronto and s != self.programma and not self.mix:
                     self._taglio("cut", 0, s, t, nel_pacchetto)
-                self.mix = False                    # PrgI arriva a mix finito
+                elif self.mix and self.tagli:       # il mix finisce qui: durata vera e sorgente vera
+                    self.tagli[-1].update(d=durata_mix(t - self.mix_da, self.periodo, self.tagli[-1]["d"]), s=s)
+                    self.rev += 1
+                    self.tagli_cambiati = True
+                self.mix, self.finito_da = False, None   # PrgI arriva a mix finito
                 self.programma = self.pgm = s
                 self.cambiato = True
             elif c == "TrPs" and len(b) >= 3 and b[0] == 0 and self.pronto:
+                if b[1] and self.finito_da is not None:
+                    self.annulla_se_scaduto(None)
                 if b[1] and not self.mix:
-                    self.mix = True
-                    self._taglio("mix", b[2] + 1, self.pvw, t, nel_pacchetto)
+                    self.mix, self.mix_da, self.prima_del_mix = True, t, self.programma
+                    self._taglio("mix", durata_dichiarata(b[2], self.cad), self.pvw, t, nel_pacchetto)
                     self.programma = self.pvw
                     self.cambiato = True
-                elif not b[1] and self.mix:
-                    self.mix = False
+                elif not b[1] and self.mix and self.finito_da is None:
+                    self.finito_da = t
                     self.cambiato = True
         if nel_pacchetto is not None and not eventi:
             self.tempo = (nel_pacchetto, t)
@@ -157,10 +222,10 @@ class Vivo:
             self.cambiato = True
 
     def scrivi(self, forza=False):
-        ora = time.time()
+        ora = time.monotonic()
         if self.file_vivo and (forza or (self.cambiato and ora - self.scritto >= 0.05) or ora - self.scritto >= 1.0):
             if scrivi_subito(self.file_vivo, {
-                    "t": round(ora, 3), "ip": self.ip, "pronto": self.pronto, "muto": self.muto, "errore": self.errore,
+                    "t": round(time.time(), 3), "ip": self.ip, "pronto": self.pronto, "muto": self.muto, "errore": self.errore,
                     "pgm": self.pgm, "pvw": self.pvw, "mix": self.mix,
                     "aux": {str(k): v for k, v in sorted(self.aux.items())},
                     "cut": self.n_cut, "mix_n": self.n_mix, "rev": self.rev}):
@@ -192,119 +257,116 @@ def main():
         threading.Thread(target=lambda: (sys.stdin.read(), stop.set()), daemon=True).start()
 
     vivo = Vivo(a.vivo, a.tagli, Cadenza.da_modo(a.modo), a.ip) if (a.vivo or a.tagli) else None
-    out = open(a.uscita, "w", encoding="utf-8", buffering=1 << 16) if a.uscita else None
-    if out:
-        out.write(json.dumps({"inizio_epoch": time.time(), "inizio_perf_ns": time.perf_counter_ns(), "ip": a.ip}) + "\n")
-        out.flush()
-    s = aggancia(a.ip)
-    preso = None                  # l'ultimo pacchetto preso in ordine; None finché l'ATEM non risponde al saluto
-    comandi, ultimo, stato, inizio, scaricato = 0, time.time(), False, time.time(), time.time()
+    diario = Diario(a.uscita) if a.uscita else None
     conti = {"pacchetti": 0, "fuori_ordine": 0, "doppi": 0, "silenzi": 0, "riagganci": 0}
-    codice = 0
+    if diario:
+        if diario.ripresa:                 # rilanciato a metà registrazione: è un riaggancio come gli altri
+            conti["riagganci"] = 1
+            diario.riga(perf_ns=time.perf_counter_ns(), riaggancio=1, ripresa=True)
+            if vivo:
+                vivo.riprendi()
+        else:
+            diario.riga(inizio_epoch=time.time(), inizio_perf_ns=time.perf_counter_ns(), ip=a.ip)
+        diario.scarica(forza=True)
+    s, r = aggancia(a.ip), Ricevitore(conti)
+    comandi, stato, ultimo, rete_giu, storti, codice = 0, False, time.monotonic(), False, 0, 0
     try:
         while not stop.is_set():
             if vivo:
                 vivo.scrivi()
-            if out and time.time() - scaricato >= 0.25:
-                out.flush()
-                scaricato = time.time()
-            try:
-                d, _ = s.recvfrom(65535)
-            except socket.timeout:
-                d = None
+            if diario:
+                diario.scarica()
+                if vivo and diario.errore != vivo.errore:
+                    vivo.errore, vivo.cambiato = diario.errore, True
+            d = None
+            if s is None:                                          # la rete non c'è: si riprova coi silenzi
+                stop.wait(0.2)
+            else:
+                try:
+                    d, _ = s.recvfrom(65535)
+                except socket.timeout:
+                    pass
+                except OSError as e:                               # ATEM spento (10054) o rete caduta: è un silenzio
+                    if not rete_giu and diario:
+                        diario.riga(perf_ns=time.perf_counter_ns(), avviso=f"network error: {e!r}")
+                    rete_giu = True
+                    stop.wait(0.05)
             # il silenzio si misura dall'ultimo pacchetto preso: un ATEM che rimanda soltanto
             # pacchetti che non si possono prendere è come un ATEM che tace
-            if time.time() - ultimo > RIAGGANCIO:                  # l'ATEM tace: lo si dice nel registro
-                if out:
-                    out.write(json.dumps({"perf_ns": time.perf_counter_ns(), "avviso": "ATEM not answering for 3 s"}) + "\n")
+            zitto = time.monotonic() - ultimo
+            if zitto > RIAGGANCIO:                                 # l'ATEM tace: lo si dice nel registro
+                if diario:
+                    diario.riga(perf_ns=time.perf_counter_ns(), avviso="ATEM not answering for 3 s")
                 if vivo and not vivo.muto:
                     vivo.muto, vivo.cambiato = True, True
-                if ascolto and time.time() - ultimo > 5:
+                if ascolto and zitto > 5:
                     codice = 2                                     # il registratore lo rilancia, con un aggancio nuovo
                     break
-                if out:                                            # registrando non ci si ferma: si riaggancia
-                    s.close()
-                    s, preso = aggancia(a.ip), None
+                if diario:                                         # registrando non ci si ferma: si riaggancia
+                    if s:
+                        s.close()
+                    s, r = aggancia(a.ip), Ricevitore(conti)
                     conti["silenzi"] += 1
                     conti["riagganci"] += 1
-                    out.write(json.dumps({"perf_ns": time.perf_counter_ns(), "riaggancio": conti["riagganci"]}) + "\n")
+                    diario.riga(perf_ns=time.perf_counter_ns(), riaggancio=conti["riagganci"])
+                    if vivo:
+                        vivo.mix, vivo.finito_da = False, None     # un mix in corso è finito senza che si sia visto
                     print("ATEM log: no answer for 3 s, connecting again", flush=True)
-                    ultimo = time.time()
+                    ultimo = time.monotonic()
                     continue                                       # d, se c'è, era del socket di prima
-            if d is None or len(d) < 12:
+            if d is None:
                 continue
             t = time.perf_counter_ns()
-            flag = d[0] >> 3
-            sess = struct.unpack(">H", d[2:4])[0]
-            id_remoto = struct.unpack(">H", d[10:12])[0]
-            if flag & 0x02:                                        # risposta al saluto
-                risposta = d[12] if len(d) > 12 else None
-                if risposta != 2:
-                    if ascolto:                                    # da fermo lo si dice e il registratore riprova
-                        raise RuntimeError(f"connection refused, code {risposta}")
-                    # registrando si riprova. Il codice 4 l'ATEM lo manda quando la risposta al saluto
-                    # si era persa e la sessione è scaduta: dopo non arriva niente (sezione 9.100)
-                    out.write(json.dumps({"perf_ns": t, "avviso": f"ATEM answered the connection with code {risposta}"}) + "\n")
-                    ultimo = time.time() - RIAGGANCIO + 1.0        # si saluta di nuovo fra un secondo
-                    continue
-                s.sendto(pacchetto(0x10, sess, 0), (a.ip, PORTA))
-                preso = id_remoto
-                ultimo = time.time()
+            cosa, risposta, nel = r.prendi(d)
+            if risposta:
+                try:
+                    s.sendto(risposta, (a.ip, sessione_atem.PORTA))
+                except OSError:
+                    pass                                           # non confermato: l'ATEM lo rimanda
+            if cosa == RIFIUTATO:
+                if ascolto:                                        # da fermo lo si dice e il registratore riprova
+                    raise RuntimeError(f"connection refused, code {r.codice}")
+                # registrando si riprova. Il codice 4 l'ATEM lo manda quando la risposta al saluto
+                # si era persa e la sessione è scaduta: dopo non arriva niente (sezione 9.100)
+                diario.riga(perf_ns=t, avviso=f"ATEM answered the connection with code {r.codice}")
+                ultimo = time.monotonic() - RIAGGANCIO + 1.0       # si saluta di nuovo fra un secondo
                 continue
-            if preso is None:                                      # un resto della sessione di prima
+            if cosa not in (SALUTATO, PRESO):
                 continue
-            conti["pacchetti"] += 1
-            if not flag & 0x01:
-                ultimo = time.time()
-            else:
-                if id_remoto == (preso + 1) % ID_MAX:              # il prossimo: si prende e si conferma
-                    preso = id_remoto
-                    ultimo = time.time()
-                    s.sendto(pacchetto(0x10, sess, preso), (a.ip, PORTA))
-                elif piu_vecchio(id_remoto, preso) or id_remoto == preso:
-                    conti["doppi"] += 1                            # già preso: si conferma di nuovo l'ultimo
-                    s.sendto(pacchetto(0x10, sess, preso), (a.ip, PORTA))
-                    continue
-                else:                                              # dopo un buco: l'ATEM rimanda il mancante
-                    conti["fuori_ordine"] += 1
-                    continue
-            lunghezza = struct.unpack(">H", d[0:2])[0] & 0x07FF
-            i = 12
-            nel, righe = [], []
-            while i + 8 <= min(lunghezza, len(d)):
-                n = struct.unpack(">H", d[i:i + 2])[0]
-                if n < 8:
-                    break
-                nome = d[i + 4:i + 8].decode("ascii", "replace")
-                if out:
-                    righe.append(json.dumps({"perf_ns": t, "cmd": nome, "hex": d[i + 8:i + n].hex()}))
-                nel.append((nome, d[i + 8:i + n]))
-                comandi += 1
+            ultimo, rete_giu = time.monotonic(), False
+            comandi += len(nel)
+            for nome, b in nel:
+                if diario:
+                    diario.riga(perf_ns=t, cmd=nome, hex=b.hex())
                 if nome == "InCm" and not stato:
                     stato = True
-                    if out:
+                    if diario:
                         print("ATEM log: initial state received", flush=True)
-                i += n
-            if righe:
-                out.write("\n".join(righe) + "\n")
             if vivo and nel:
-                vivo.pacchetto(nel, t)
+                try:
+                    vivo.pacchetto(nel, t)
+                except Exception as e:                             # la pagina perde un evento, il registro no
+                    storti += 1
+                    if diario and storti <= 20:
+                        diario.riga(perf_ns=t, errore=repr(e))
     except Exception as e:
-        if out:
-            out.write(json.dumps({"perf_ns": time.perf_counter_ns(), "errore": repr(e)}) + "\n")
+        if diario:
+            diario.riga(perf_ns=time.perf_counter_ns(), errore=repr(e))
             print("ATEM log: error", repr(e), flush=True)
         if vivo:
             vivo.errore = str(e)
         codice = 1
     finally:
-        s.close()
+        if s:
+            s.close()
         if vivo:
             vivo.muto = vivo.muto or codice != 0
             vivo.scrivi(forza=True)
-        if out:
-            out.write(json.dumps({"perf_ns": time.perf_counter_ns(), "fine": True, "comandi": comandi, **conti}) + "\n")
-            out.close()
-    if out:
+        if diario:
+            diario.riga(perf_ns=time.perf_counter_ns(), fine=True, comandi=comandi, **conti)
+            diario.scarica(forza=True)
+            diario.f.close()
+    if diario:
         print(f"ATEM log: {comandi} commands, {conti['fuori_ordine']} packets out of order resent by the ATEM, "
               f"{conti['riagganci']} reconnections", flush=True)
     return codice

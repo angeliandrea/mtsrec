@@ -69,6 +69,7 @@ struct Conti {
     int64_t persi_coda = 0, salti = 0;
     int64_t ritardo_max_us = 0;
     int coda_max = 0;
+    int64_t non_scritti = 0;      // arrivati ma rifiutati dal codificatore o dal disco
 };
 
 class Traccia {
@@ -87,6 +88,8 @@ public:
     void ferma();
     Conti conti() const;
     std::string errore() const;
+    // Falso se il file non si è chiuso bene: resta a frammenti e lo sistema la riparazione (sezione 9.107).
+    bool chiusa_bene() const { return chiusa_bene_; }
 
 private:
     struct Posto { std::vector<uint8_t> dati; std::vector<int32_t> audio; bool con_audio = false; int n_audio = 0;
@@ -114,4 +117,5 @@ private:
     FILE* csv_ = nullptr;
     Conti conti_;
     std::string errore_;
+    bool chiusa_bene_ = true;
 };

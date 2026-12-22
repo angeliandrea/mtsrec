@@ -251,8 +251,9 @@ function mostra(j) {
   $("dafare-titolo").textContent = voci.length ? "To do · " + voci.length : "To do";
   $("voci").innerHTML = voci.length ? voci.map(v => `
     <div class="voce ${v.peso}"><span class="peso">${PESI[v.peso]}</span>
-      <div><b>${esc(v.titolo)}</b><ul class="come">${v.come.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div></div>`).join("")
+      <div><b>${esc(v.titolo)}</b><ul class="come">${v.come.map(x => `<li>${esc(x)}</li>`).join("")}</ul>${v.azione === "windows-update" ? '<button class="tasto aggiornamenti" style="margin-top:8px">Open Windows Update</button>' : ""}</div></div>`).join("")
     : `<div class="nientedafare">Nothing to do.</div>`;
+  $("voci").querySelectorAll(".aggiornamenti").forEach(b => b.onclick = () => chiedi("/aggiornamenti").catch(() => {}));
 
   const s = j.sistema || {}, dl = j.decklink || { porte:[] }, ing = j.ingressi || 0;
   const sistema = [riga("v", s.windows, "", ""), riga("v", s.processore, `${s.nuclei} cores, ${s.fili} threads`, ""),
@@ -351,6 +352,13 @@ async function segui() {
     if (j.in_corso) {
       $("spia").className = "spia lavora";
       setTimeout(segui, 400);
+    } else if (j.interrotto) {
+      // fermato da un REC, o da un errore: niente risultato, si rifà col tasto (beta 15, sezione 9.107)
+      $("spia").className = "spia giallo";
+      $("v-titolo").textContent = "Check not finished";
+      $("v-testo").textContent = j.interrotto;
+      $("apri").textContent = "Open recorder";
+      $("apri").disabled = $("ricontrolla").disabled = false;
     } else {
       mostra(j);
     }
@@ -366,9 +374,17 @@ async function avvia() {
   ["apri","ricontrolla","rapporto"].forEach(id => $(id).disabled = true);
   $("spia").className = "spia lavora";
   $("v-titolo").textContent = "System check";
-  $("v-testo").textContent = "Checking components, cards, drives, network and Windows settings, plus a quick encoding test: about twenty seconds.";
+  $("v-testo").textContent = "Checking components, cards, drives, network and Windows settings, plus a quick encoding test: about a minute.";
   const r = await chiedi("/analisi/avvia");
-  if (r.errore) { $("errore").textContent = r.errore; $("errore").classList.remove("nascosto"); }
+  if (r.errore) {
+    // rifiutato: si sta registrando, o l'ATEM è in uso per la mappa o i ritardi. Si riprova col tasto
+    $("errore").textContent = r.errore; $("errore").classList.remove("nascosto");
+    $("spia").className = "spia giallo";
+    $("v-testo").textContent = "The check did not start.";
+    $("apri").textContent = "Open recorder";
+    $("apri").disabled = $("ricontrolla").disabled = false;
+    return;
+  }
   setTimeout(segui, 300);
 }
 

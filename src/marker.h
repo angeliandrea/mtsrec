@@ -4,10 +4,13 @@
 #pragma once
 #include "formato.h"
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 struct Marker {
@@ -42,7 +45,13 @@ public:
     //   GET /marker?testo=…&colore=…&durata=…   aggiunge un marker, risponde col suo timecode
     //   GET /stato                              lo stato della registrazione, in JSON
     //   tutto il resto lo chiede a pagine(): la pagina con le finestrelle e le immagini
+    // Un marker non aspetta mai le altre richieste: mentre la pagina fa costruire l'elenco delle registrazioni
+    // o il rapporto di prova prendeva un timecode in ritardo (beta 15, sezione 9.107).
     bool ascolta(int porta, std::string& errore);
+    // In due tempi: prima si prende la porta, e chi trova un altro registratore già aperto esce senza aver toccato
+    // niente; poi, quando il resto è pronto, si comincia a rispondere (sezione 9.107).
+    bool prendi_porta(int porta, std::string& errore);
+    void servi_da_qui();
     void ferma();
     int quanti() const { return quanti_; }
     std::function<std::string()> stato;
@@ -50,7 +59,9 @@ public:
     std::function<bool(const std::string&, const std::string&, std::string&, std::string&)> pagine;
 
 private:
-    void servi();
+    void servi();                             // prende le connessioni e risponde subito ai marker
+    void servi_pagina();                      // tutto il resto, una richiesta per volta
+    void rispondi_a(unsigned long long connessione, const std::string& richiesta);
     std::string rispondi(const std::string& richiesta, int& codice, std::string& tipo);
 
     std::string percorso_;
@@ -61,7 +72,10 @@ private:
     std::atomic<int> quanti_{0};
     std::atomic<bool> basta_{false};
     unsigned long long ascolto_ = ~0ull;      // SOCKET, senza tirare dentro winsock2.h
-    std::thread filo_;
+    std::thread filo_, filo_pagina_;
+    std::mutex m_attesa_;
+    std::condition_variable cv_attesa_;
+    std::deque<std::pair<unsigned long long, std::string>> attesa_;   // connessione e richiesta, da servire
 };
 
 // «rosso», «Red», «ROSSO» → «Red»; vuoto se non è un colore di Resolve.

@@ -9,7 +9,7 @@ WHAT YOU NEED
   The ATEM embeds its timecode in every SDI output: that is what lines the files up.
 - DaVinci Resolve Studio for the ready-made project. Without it you still get FCPXML, Premiere XML and EDL
 - a fast drive, preferably NVMe: at 25 fps each DNxHD 185 track writes about 23 MB/s, twice as much
-  at 50 and 60 fps
+  at 50 fps and about 2.4 times at 59.94 and 60
 
 FORMATS
 The recorder reads the format and frame rate from the ATEM and records exactly that: no scaling, no
@@ -19,7 +19,8 @@ frame rate conversion. It follows the ATEM by itself when the standard changes, 
 - 2160p, EXPERIMENTAL, at the same eight progressive rates
 DNxHD in HD, high, medium or low quality; its name follows the frame rate (185 at 25p, 220 at 29.97p,
 365 at 50p...). DNxHR HQ, SQ or LB in UHD. At 29.97 and 59.94 the timecode is drop-frame when the ATEM
-sends it so. An input that receives a different format from the ATEM stays empty and says so in red.
+sends it so. An input that receives a different format from the ATEM says so in red, and its files are
+black and silent.
 UHD needs 12G-SDI or HDMI 2.0 inputs (3G cards such as the DeckLink Duo 2 cannot receive it) and about
 four times the CPU and drive of HD. It has been recorded and turned into a Resolve project, but never
 yet with a 4K ATEM: if you have one, your test is the most wanted.
@@ -34,7 +35,7 @@ Had WinISORecorder, the name of this program up to 0.9 beta 5? Just install: it 
 and keeps your settings, setups and input map.
 
 FIRST LAUNCH
-1. The system check runs once, about twenty seconds: CPU, memory, cards and PCIe links, Desktop Video,
+1. The system check runs once, about a minute: CPU, memory, cards and PCIe links, Desktop Video,
    drives, network, Windows settings and an encoding test. It tells you how many tracks this machine can
    record and what to fix. Fix the red items before recording.
 2. "Open recorder". The window has three pages: Setup before the show, Record during it, Review after.
@@ -45,9 +46,17 @@ FIRST LAUNCH
 3. In Setup choose the destination, set the ATEM address if it was not found by itself, read the steps
    of "Before the show", and save the whole configuration with "Save as…" if you want to recall it.
 
+FOUR THINGS THAT SAVE THE EDIT
+- Make the input map. Without it the recorder cannot tell which track a cut goes to, and all the cuts
+  fall on the same angle.
+- Record the program too, on an aux of its own. When a source without a track goes on air, the timeline
+  shows the program in its place; without a program track it shows another camera.
+- Do not change the source of an aux during the show: the cuts would show the wrong picture.
+- Look at "repeated" as well as "dropped": a frame that never arrived from the card is counted there.
+
 WHAT TO TEST, IN THIS ORDER
 1. A 1-minute recording with a few cuts and dissolves on the program, and two markers.
-   After STOP open Review: no dropped frames, and the Resolve project opens with the multicam and the
+   After STOP open Review: no dropped or repeated frames, and the Resolve project opens with the multicam and the
    cut timeline.
 2. Ten minutes with all the tracks your machine handles.
 3. One hour, if you can: this is the test that says the most.
@@ -69,14 +78,15 @@ After each test open Review and press "Test report…" (it lights up after STOP)
   browser, where you drop the zip and press Send; or attach it to an email to info@angeliandrea.it
   with the subject shown on screen.
 
-The report contains no video, no IP addresses, no computer or user names, no file paths and no recording
-or source names: they are replaced with the DeckLink port names. A random ID, chosen once per machine,
+The report contains no video, no IP addresses, no computer or user names, no file paths, no recording,
+source or file names (they are replaced with the DeckLink port names) and no marker text. A random ID, chosen once per machine,
 tells the reports apart. Nothing is ever sent without you.
 
 IF SOMETHING GOES WRONG
 Note what you did, then send a test report anyway, with your notes: a failed test is the most useful one.
 A recording interrupted by a crash or power loss is repaired automatically the next time the recorder
-opens.
+opens with the same destination.
+When about one minute of space is left on the drive, the recorder stops by itself and closes the files.
 
 THE USER MANUAL
 The full manual is a PDF: the Help button in the recorder, F1, or "Multicam Timecode Sync Recorder - user manual" in the

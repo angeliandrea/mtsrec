@@ -30,7 +30,8 @@ std::wstring Python::riga(const std::string& script, const std::string& argoment
            L" " + largo(argomenti);
 }
 
-std::string Python::esegui(const std::string& script, const std::string& argomenti, int attesa_ms, std::string& errore) {
+std::string Python::esegui(const std::string& script, const std::string& argomenti, int attesa_ms, std::string& errore,
+                           const std::wstring& ferma) {
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE leggi = nullptr, scrivi = nullptr;
     if (!CreatePipe(&leggi, &scrivi, &sa, 0)) { errore = script + ": pipe not created"; return {}; }
@@ -59,7 +60,8 @@ std::string Python::esegui(const std::string& script, const std::string& argomen
     CloseHandle(pi.hThread);
     // Si legge mentre gira, se no un'uscita lunga riempie la pipe e lo script si blocca.
     std::string uscita;
-    const auto limite = std::chrono::steady_clock::now() + std::chrono::milliseconds(attesa_ms);
+    auto limite = std::chrono::steady_clock::now() + std::chrono::milliseconds(attesa_ms);
+    bool chiesto = ferma.empty();                     // senza un modo per chiederlo, si chiude e basta
     char b[4096];
     for (;;) {
         DWORD n = 0;
@@ -71,7 +73,12 @@ std::string Python::esegui(const std::string& script, const std::string& argomen
             while (ReadFile(leggi, b, sizeof b, &n, nullptr) && n) uscita.append(b, n);
             break;
         }
-        if (std::chrono::steady_clock::now() > limite) {
+        if (std::chrono::steady_clock::now() > limite && !chiesto) {
+            chiesto = true;
+            const HANDLE f = CreateFileW(ferma.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+            limite = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        } else if (std::chrono::steady_clock::now() > limite) {
             TerminateProcess(pi.hProcess, 1);
             errore = script + ": no response within " + std::to_string(attesa_ms / 1000) + " s";
             break;
@@ -116,6 +123,21 @@ bool RegistroAtem::finito() const {
 
 bool RegistroAtem::avvia(const std::string& ip, const std::string& uscita, std::string& errore,
                          const std::string& vivo, const std::string& tagli, const std::string& modo) {
+    argomenti_ = "--ip " + ip;
+    if (!uscita.empty()) argomenti_ += " --uscita \"" + uscita + "\"";
+    if (!vivo.empty()) argomenti_ += " --vivo \"" + vivo + "\"";
+    if (!tagli.empty()) argomenti_ += " --tagli \"" + tagli + "\"";
+    if (!modo.empty()) argomenti_ += " --modo " + modo;
+    return lancia(errore);
+}
+
+bool RegistroAtem::rilancia(std::string& errore) {
+    if (argomenti_.empty()) { errore = "ATEM log: never started"; return false; }
+    ferma();
+    return lancia(errore);
+}
+
+bool RegistroAtem::lancia(std::string& errore) {
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE leggi = nullptr, scrivi = nullptr;
     if (!CreatePipe(&leggi, &scrivi, &sa, 0)) { errore = "ATEM log: pipe not created"; return false; }
@@ -126,12 +148,7 @@ bool RegistroAtem::avvia(const std::string& ip, const std::string& uscita, std::
     si.hStdInput = leggi;
     si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);                // i suoi messaggi nella stessa console
     si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-    std::string arg = "--ip " + ip;
-    if (!uscita.empty()) arg += " --uscita \"" + uscita + "\"";
-    if (!vivo.empty()) arg += " --vivo \"" + vivo + "\"";
-    if (!tagli.empty()) arg += " --tagli \"" + tagli + "\"";
-    if (!modo.empty()) arg += " --modo " + modo;
-    std::wstring riga = Python::riga("registro_atem.py", arg);
+    std::wstring riga = Python::riga("registro_atem.py", argomenti_);
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(nullptr, riga.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) {
         errore = "ATEM log: Python failed to start, error " + std::to_string(GetLastError());
@@ -156,6 +173,26 @@ void RegistroAtem::ferma() {
 }
 
 // ------------------------------------------------------------------ HyperDeck
+// Il collegamento con un tempo massimo nostro: con l'HyperDeck spento connect() aspetta quello di Windows, e il
+// REC partiva dopo ventidue secondi (verifica del 22 dicembre 2026, sezione 9.107).
+static bool collega(SOCKET s, const sockaddr_in& a, int attesa_ms) {
+    u_long nb = 1;
+    ioctlsocket(s, FIONBIO, &nb);
+    bool ok = connect(s, reinterpret_cast<const sockaddr*>(&a), sizeof a) == 0;
+    if (!ok && WSAGetLastError() == WSAEWOULDBLOCK) {
+        fd_set w, e;
+        FD_ZERO(&w);
+        FD_ZERO(&e);
+        FD_SET(s, &w);
+        FD_SET(s, &e);                                 // su Windows un rifiuto arriva fra gli errori
+        timeval t{attesa_ms / 1000, (attesa_ms % 1000) * 1000};
+        ok = select(0, nullptr, &w, &e, &t) > 0 && FD_ISSET(s, &w);
+    }
+    nb = 0;
+    ioctlsocket(s, FIONBIO, &nb);
+    return ok;
+}
+
 std::string HyperDeck::comando(const std::string& ip, const std::string& testo, std::string& errore) {
     static const bool pronto = [] { WSADATA w; return WSAStartup(MAKEWORD(2, 2), &w) == 0; }();
     if (!pronto) { errore = "HyperDeck: Winsock failed to start"; return {}; }
@@ -166,7 +203,7 @@ std::string HyperDeck::comando(const std::string& ip, const std::string& testo, 
     inet_pton(AF_INET, ip.c_str(), &a.sin_addr);
     DWORD attesa = 2000;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&attesa), sizeof attesa);
-    if (connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) {
+    if (!collega(s, a, 1500)) {
         errore = "HyperDeck " + ip + ": not responding";
         closesocket(s);
         return {};

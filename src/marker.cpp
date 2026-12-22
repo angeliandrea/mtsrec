@@ -4,10 +4,13 @@
 
 #include "marker.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 
+#include "json.h"
 #include "traccia.h"
 
 namespace fs = std::filesystem;
@@ -32,19 +35,12 @@ std::string colore_resolve(const std::string& nome) {
     return {};
 }
 
+// I caratteri di controllo non servono in un marker, e uno solo rendeva illeggibile lo stato: la pagina si
+// scollegava dal registratore (sezione 9.107).
 static std::string pulito(std::string s) {
     for (char& c : s)
-        if (c == ';' || c == '\n' || c == '\r' || c == '\t') c = ',';
+        if (c == ';' || static_cast<unsigned char>(c) < 0x20 || c == 0x7F) c = ',';
     return s;
-}
-
-static std::string json(const std::string& s) {
-    std::string r;
-    for (char c : s) {
-        if (c == '"' || c == '\\') r += '\\';
-        r += c;
-    }
-    return r;
 }
 
 // Decodifica di una query string: %XX e + per lo spazio.
@@ -111,7 +107,7 @@ std::string Marcatore::elenco_json() const {
     std::string r;
     for (const Marker& k : elenco_)
         r += std::string(r.empty() ? "" : ",") + "{\"tc\":" + std::to_string(k.tc) + ",\"timecode\":\"" + tc_testo(k.tc, cadenza_()) +
-             "\",\"colore\":\"" + k.colore + "\",\"fonte\":\"" + k.fonte + "\",\"testo\":\"" + json(k.testo) + "\"}";
+             "\",\"colore\":\"" + k.colore + "\",\"fonte\":\"" + k.fonte + "\",\"testo\":" + json_testo(k.testo) + "}";
     return "[" + r + "]";
 }
 
@@ -134,8 +130,9 @@ Marker Marcatore::aggiungi(std::string testo, const std::string& colore, int dur
         std::fclose(f);
     }
     ++quanti_;
-    std::printf("  marker %d at %s, %s%s%s\n", quanti_.load(), tc_testo(k.tc, cadenza_()).c_str(), k.colore.c_str(),
-                k.testo.empty() ? "" : " \"", k.testo.empty() ? "" : (k.testo + "\"").c_str());
+    // Il testo no: queste righe vanno nel registro della sessione, e da lì nel rapporto di prova (sezione 9.107).
+    std::printf("  marker %d at %s, %s%s\n", quanti_.load(), tc_testo(k.tc, cadenza_()).c_str(), k.colore.c_str(),
+                k.testo.empty() ? "" : ", with text");
     return k;
 }
 
@@ -150,7 +147,7 @@ Marker Marcatore::da_tastiera(const std::string& riga) {
     return aggiungi(testo, colore, 1, "keyboard");
 }
 
-bool Marcatore::ascolta(int porta, std::string& errore) {
+bool Marcatore::prendi_porta(int porta, std::string& errore) {
     static const bool pronto = [] { WSADATA w; return WSAStartup(MAKEWORD(2, 2), &w) == 0; }();
     if (!pronto) { errore = "marker: Winsock failed to start"; return false; }
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -166,37 +163,97 @@ bool Marcatore::ascolta(int porta, std::string& errore) {
         return false;
     }
     ascolto_ = static_cast<unsigned long long>(s);
+    return true;
+}
+
+void Marcatore::servi_da_qui() {
     filo_ = std::thread([this] { servi(); });
+    filo_pagina_ = std::thread([this] { servi_pagina(); });
+}
+
+bool Marcatore::ascolta(int porta, std::string& errore) {
+    if (!prendi_porta(porta, errore)) return false;
+    servi_da_qui();
     return true;
 }
 
 void Marcatore::ferma() {
-    basta_ = true;
+    {
+        std::lock_guard<std::mutex> l(m_attesa_);
+        basta_ = true;
+    }
+    cv_attesa_.notify_all();
     if (filo_.joinable()) filo_.join();
+    if (filo_pagina_.joinable()) filo_pagina_.join();
+    for (auto& [c, r] : attesa_) closesocket(static_cast<SOCKET>(c));
+    attesa_.clear();
     if (ascolto_ != ~0ull) { closesocket(static_cast<SOCKET>(ascolto_)); ascolto_ = ~0ull; }
 }
 
+// Le connessioni si leggono tutte insieme, senza aspettarne nessuna: il browser ne apre anche di vuote, e una
+// sola teneva fermo tutto per un secondo. I marker hanno la risposta qui, il resto passa all'altro filo.
 void Marcatore::servi() {
-    const SOCKET s = static_cast<SOCKET>(ascolto_);
+    struct Aperta { SOCKET s; std::string r; std::chrono::steady_clock::time_point limite; };
+    const SOCKET ascolto = static_cast<SOCKET>(ascolto_);
+    std::vector<Aperta> aperte;
     while (!basta_) {
         fd_set f;
         FD_ZERO(&f);
-        FD_SET(s, &f);
+        if (aperte.size() < FD_SETSIZE - 1) FD_SET(ascolto, &f);
+        for (const auto& a : aperte) FD_SET(a.s, &f);
         timeval t{0, 200000};                         // ogni 200 ms guarda se deve fermarsi
-        if (select(0, &f, nullptr, nullptr, &t) <= 0) continue;
-        SOCKET c = accept(s, nullptr, nullptr);
-        if (c == INVALID_SOCKET) continue;
-        DWORD attesa = 1000;
-        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&attesa), sizeof attesa);
-        std::string r;
-        char b[2048];
-        while (r.size() < 8192 && r.find("\r\n\r\n") == std::string::npos) {
-            const int n = recv(c, b, sizeof b, 0);
-            if (n <= 0) break;
-            r.append(b, n);
+        const int pronte = select(0, &f, nullptr, nullptr, &t);
+        const auto ora = std::chrono::steady_clock::now();
+        for (size_t k = 0; k < aperte.size();) {
+            Aperta& a = aperte[k];
+            bool chiusa = false;
+            if (pronte > 0 && FD_ISSET(a.s, &f)) {
+                char b[2048];
+                const int n = recv(a.s, b, sizeof b, 0);
+                if (n > 0) a.r.append(b, n);
+                else chiusa = true;
+            }
+            const bool intera = a.r.find("\r\n\r\n") != std::string::npos || a.r.size() >= 8192;
+            if (!intera && !chiusa && ora < a.limite) { ++k; continue; }
+            if (a.r.empty()) closesocket(a.s);
+            else if (a.r.rfind("GET /marker?", 0) == 0 || a.r.rfind("GET /marker ", 0) == 0)
+                rispondi_a(static_cast<unsigned long long>(a.s), a.r);
+            else {
+                {
+                    std::lock_guard<std::mutex> l(m_attesa_);
+                    attesa_.emplace_back(static_cast<unsigned long long>(a.s), std::move(a.r));
+                }
+                cv_attesa_.notify_one();
+            }
+            aperte.erase(aperte.begin() + static_cast<std::ptrdiff_t>(k));
         }
-        int codice = 200;
-        std::string tipo = "application/json; charset=utf-8";
+        if (pronte > 0 && FD_ISSET(ascolto, &f))
+            if (const SOCKET c = accept(ascolto, nullptr, nullptr); c != INVALID_SOCKET)
+                aperte.push_back({c, {}, ora + std::chrono::seconds(1)});
+    }
+    for (const auto& a : aperte) closesocket(a.s);
+}
+
+void Marcatore::servi_pagina() {
+    for (;;) {
+        std::pair<unsigned long long, std::string> x;
+        {
+            std::unique_lock<std::mutex> l(m_attesa_);
+            cv_attesa_.wait(l, [this] { return basta_ || !attesa_.empty(); });
+            if (basta_) return;
+            x = std::move(attesa_.front());
+            attesa_.pop_front();
+        }
+        rispondi_a(x.first, x.second);
+    }
+}
+
+void Marcatore::rispondi_a(unsigned long long connessione, const std::string& r) {
+    const SOCKET c = static_cast<SOCKET>(connessione);
+    int codice = 200;
+    std::string tipo = "application/json; charset=utf-8", corpo;
+    // Un errore imprevisto in una richiesta vale per quella richiesta: il registratore continua (sezione 9.107).
+    try {
         // Un sito qualunque aperto nel browser non deve poter comandare il registratore (REC, STOP, rapporto):
         // si rifiuta quello che il browser dichiara venire da un altro sito, o che porta un'origine diversa da
         // questa macchina. Companion e gli script non mandano queste intestazioni e passano (sezione 9.73).
@@ -207,15 +264,27 @@ void Marcatore::servi() {
             const std::string origine = testa.substr(o + 10, testa.find("\r\n", o + 10) - (o + 10));
             estraneo = estraneo || !(origine.rfind("http://localhost:", 0) == 0 || origine.rfind("http://127.0.0.1:", 0) == 0);
         }
-        const std::string corpo = estraneo ? (codice = 403, std::string("{\"errore\":\"requests from other websites are refused\"}"))
-                                           : rispondi(r, codice, tipo);
-        const std::string risposta = "HTTP/1.1 " + std::to_string(codice) + (codice == 200 ? " OK" : " Error") +
-                                     "\r\nContent-Type: " + tipo + "\r\nCache-Control: no-store\r\n"
-                                     "Connection: close\r\nContent-Length: " +
-                                     std::to_string(corpo.size()) + "\r\n\r\n" + corpo;
-        send(c, risposta.c_str(), static_cast<int>(risposta.size()), 0);
-        closesocket(c);
+        corpo = estraneo ? (codice = 403, std::string("{\"errore\":\"requests from other websites are refused\"}"))
+                         : rispondi(r, codice, tipo);
+    } catch (const std::exception& e) {
+        codice = 500;
+        tipo = "application/json; charset=utf-8";
+        const std::string riga = r.substr(0, r.find_first_of("?\r\n"));   // senza la query: può contenere testi e cartelle
+        std::printf("⚠ unexpected error answering \"%s\": %s\n", riga.c_str(), e.what());
+        corpo = "{\"errore\":\"unexpected error in the recorder: see the session log\"}";
     }
+    const std::string risposta = "HTTP/1.1 " + std::to_string(codice) + (codice == 200 ? " OK" : " Error") +
+                                 "\r\nContent-Type: " + tipo + "\r\nCache-Control: no-store\r\n"
+                                 "Connection: close\r\nContent-Length: " +
+                                 std::to_string(corpo.size()) + "\r\n\r\n" + corpo;
+    DWORD attesa = 5000;                              // chi non legge la risposta non ferma gli altri
+    setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&attesa), sizeof attesa);
+    for (size_t fatti = 0; fatti < risposta.size();) {
+        const int n = send(c, risposta.c_str() + fatti, static_cast<int>(std::min<size_t>(risposta.size() - fatti, 1 << 20)), 0);
+        if (n <= 0) break;
+        fatti += static_cast<size_t>(n);
+    }
+    closesocket(c);
 }
 
 std::string Marcatore::rispondi(const std::string& richiesta, int& codice, std::string& tipo) {
@@ -227,6 +296,7 @@ std::string Marcatore::rispondi(const std::string& richiesta, int& codice, std::
     const size_t q = bersaglio.find('?');
     const std::string percorso = bersaglio.substr(0, q);
     const std::string query = q == std::string::npos ? "" : bersaglio.substr(q + 1);
+    if (!utf8_valido(decodifica(query))) { codice = 400; return "{\"errore\":\"malformed request: the text is not valid UTF-8\"}"; }
     if (percorso == "/marker") {
         if (!attivo()) { codice = 409; return "{\"errore\":\"not recording: no marker added\"}"; }
         const std::string d = parametro_query(query, "durata");
@@ -235,8 +305,9 @@ std::string Marcatore::rispondi(const std::string& richiesta, int& codice, std::
         const std::string f = parametro_query(query, "fonte");
         const Marker k = aggiungi(parametro_query(query, "testo"), parametro_query(query, "colore"), d.empty() ? 1 : std::atoi(d.c_str()),
                                   f == "pagina" || f == "page" ? "page" : "network");
+        if (k.tc < 0) { codice = 409; return "{\"errore\":\"not recording: no marker added\"}"; }
         return "{\"marker\":" + std::to_string(quanti_.load()) + ",\"timecode\":\"" + tc_testo(k.tc, cadenza_()) +
-               "\",\"colore\":\"" + k.colore + "\",\"testo\":\"" + json(k.testo) + "\"}";
+               "\",\"colore\":\"" + k.colore + "\",\"testo\":" + json_testo(k.testo) + "}";
     }
     if (percorso == "/stato") return stato ? stato() : "{}";
     std::string corpo;

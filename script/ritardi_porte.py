@@ -29,48 +29,12 @@ class AtemMe(Atem):
         self.pgm = self.pvw = None
         super().__init__(ip, fermabile)
 
-    def _ascolta(self):
-        while not self.basta:
-            try:
-                d, _ = self.s.recvfrom(65535)
-            except OSError:
-                continue
-            flag, sess = d[0] >> 3, struct.unpack(">H", d[2:4])[0]
-            if flag & 0x02:
-                self.s.sendto(mp.pacchetto(0x10, sess, 0), (self.ip, mp.PORTA_ATEM))
-                continue
-            self.sessione = sess
-            if flag & 0x01:
-                self.s.sendto(mp.pacchetto(0x10, sess, struct.unpack(">H", d[10:12])[0]), (self.ip, mp.PORTA_ATEM))
-            if flag & 0x10:
-                self.confermati.add(struct.unpack(">H", d[4:6])[0])
-            lunghezza, i = struct.unpack(">H", d[0:2])[0] & 0x07FF, 12
-            while i + 8 <= lunghezza:
-                n = struct.unpack(">H", d[i:i + 2])[0]
-                if n < 8:
-                    break
-                nome, b = d[i + 4:i + 8].decode("ascii", "replace"), d[i + 8:i + n]
-                if nome == "AuxS":
-                    self.aux[b[0] + 1] = struct.unpack(">H", b[2:4])[0]
-                elif nome == "PrgI" and b[0] == ME:
-                    self.pgm = struct.unpack(">H", b[2:4])[0]
-                elif nome == "PrvI" and b[0] == ME:
-                    self.pvw = struct.unpack(">H", b[2:4])[0]
-                elif nome == "InCm":
-                    self.pronto.set()
-                i += n
-
-    def manda(self, nome, dati, fatto, attesa=1.0):
-        self.id += 1
-        pk = mp.comando(nome, dati)
-        for _ in range(5):
-            self.s.sendto(mp.pacchetto(0x01, self.sessione, 0, self.id, pk), (self.ip, mp.PORTA_ATEM))
-            t = time.time()
-            while time.time() - t < attesa:
-                if self.id in self.confermati and fatto():
-                    return True
-                time.sleep(0.002)
-        return False
+    def _comando(self, nome, b):
+        super()._comando(nome, b)
+        if nome == "PrgI" and b[0] == ME:
+            self.pgm = struct.unpack(">H", b[2:4])[0]
+        elif nome == "PrvI" and b[0] == ME:
+            self.pvw = struct.unpack(">H", b[2:4])[0]
 
     def programma(self, s):
         return self.manda("CPgI", struct.pack(">BBH", ME, 0, s), lambda: self.pgm == s)

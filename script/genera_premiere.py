@@ -43,12 +43,13 @@ def tc_testo(fr):
     return CAD.testo(fr)
 
 
-def segmenti(camere, tagli):
+def segmenti(camere, tagli, fine_tutto=None):
     """I pezzi della timeline: camera, inizio e fine in fotogrammi dall'inizio della registrazione,
     e la dissolvenza in entrata. Le durate delle dissolvenze sono ridotte come in genera_fcpxml:
     una dissolvenza non può superare i due pezzi che unisce."""
-    tagli = sorted(tagli)
-    fine_tutto = max(c["inizio"] + c["durata"] for c in camere.values())
+    if fine_tutto is None:
+        fine_tutto = max(c["inizio"] + c["durata"] for c in camere.values())
+    tagli = [x for x in sorted(tagli, key=lambda x: x[0]) if x[0] < fine_tutto]
     out = []
     for i, (fr, cam, tipo, dur, nota) in enumerate(tagli):
         c = camere[cam]
@@ -118,16 +119,16 @@ def _url(percorso):
 
 
 def scrivi_xml_premiere(camere, tagli, uscita, nome, tc_inizio, marker=(), larghezza=1920, altezza=1080,
-                        interlacciato=False):
+                        interlacciato=False, fine=None):
     """La sequenza in Final Cut Pro 7 XML. marker: (fotogramma, colore, nome, nota, durata)."""
-    segs = segmenti(camere, tagli)
+    segs = segmenti(camere, tagli, fine)
     campi = "upper" if interlacciato else "none"
-    fine = segs[-1]["b"] if segs else 0
+    durata = segs[-1]["b"] if segs else 0
 
     root = ET.Element("xmeml", version="4")
     seq = ET.SubElement(root, "sequence", id="sequence-1")
     ET.SubElement(seq, "name").text = nome
-    ET.SubElement(seq, "duration").text = str(fine)
+    ET.SubElement(seq, "duration").text = str(durata)
     _rate(seq)
     _timecode(seq, tc_inizio)
     ET.SubElement(seq, "in").text = "-1"
@@ -200,7 +201,7 @@ def scrivi_xml_premiere(camere, tagli, uscita, nome, tc_inizio, marker=(), largh
             fm = ET.SubElement(mf, "video")
             _caratteristiche(fm, larghezza, altezza, campi)
             if c.get("audio_file"):
-                _audio_file(mf)
+                _audio_file(mf, c.get("canali") or 2)     # 2, 8 o 16: in timeline vanno i primi due, il programma
         if con_audio and c.get("audio_file"):
             # l'audio del pezzo, collegato al video: taglio netto anche dove il video dissolve.
             # Canale 1 su A1 e canale 2 su A2.
@@ -258,11 +259,11 @@ def scrivi_xml_premiere(camere, tagli, uscita, nome, tc_inizio, marker=(), largh
     return {"pezzi": len(segs), "dissolvenze": dissolvenze, "file": len(definiti), "audio": con_audio}
 
 
-def scrivi_edl(camere, tagli, uscita, nome, tc_inizio):
+def scrivi_edl(camere, tagli, uscita, nome, tc_inizio, fine=None):
     """L'EDL CMX 3600: una traccia video con l'audio che la segue (AA/V), tagli e dissolvenze, queste solo sul video con
     l'audio in un evento a parte, il timecode di registrazione uguale
     a quello dell'ATEM. Le bobine si chiamano CAM01, CAM02…, il nome del file sta nei commenti."""
-    segs = segmenti(camere, tagli)
+    segs = segmenti(camere, tagli, fine)
     bobine = {n: f"CAM{i:02d}" for i, n in enumerate(sorted({s["cam"] for s in segs}), 1)}
     src = lambda c, fr: tc_testo(c.get("tc", 0) + _indice(c, fr))
     rec = lambda fr: tc_testo(tc_inizio + fr)
@@ -274,7 +275,7 @@ def scrivi_edl(camere, tagli, uscita, nome, tc_inizio):
     ev = 0
     for i, s in enumerate(segs):
         c = camere[s["cam"]]
-        fine = inizio_di(segs[i + 1]) if i + 1 < len(segs) and segs[i + 1]["mix"] else s["b"]
+        esce = inizio_di(segs[i + 1]) if i + 1 < len(segs) and segs[i + 1]["mix"] else s["b"]
         ev += 1
         if s["mix"]:
             p = segs[i - 1]
@@ -286,7 +287,7 @@ def scrivi_edl(camere, tagli, uscita, nome, tc_inizio):
             righe.append(f"{ev:03d}  {bobine[p['cam']]:<8} V     C        "
                          f"{src(cp, a)} {src(cp, a)} {rec(a)} {rec(a)}")
             righe.append(f"{ev:03d}  {bobine[s['cam']]:<8} V     D    {s['mix']:03d} "
-                         f"{src(c, a)} {src(c, fine)} {rec(a)} {rec(fine)}")
+                         f"{src(c, a)} {src(c, esce)} {rec(a)} {rec(esce)}")
             righe.append(f"* FROM CLIP NAME: {cp['nome']}")
             righe.append(f"* TO CLIP NAME: {c['nome']}")
             if c.get("audio_file"):
@@ -294,11 +295,11 @@ def scrivi_edl(camere, tagli, uscita, nome, tc_inizio):
                 righe.append("")
                 ev += 1
                 righe.append(f"{ev:03d}  {bobine[s['cam']]:<8} AA    C        "
-                             f"{src(c, a)} {src(c, fine)} {rec(a)} {rec(fine)}")
+                             f"{src(c, a)} {src(c, esce)} {rec(a)} {rec(esce)}")
                 righe.append(f"* FROM CLIP NAME: {c['nome']}")
         else:
             righe.append(f"{ev:03d}  {bobine[s['cam']]:<8} {ch(c)} C        "
-                         f"{src(c, s['a'])} {src(c, fine)} {rec(s['a'])} {rec(fine)}")
+                         f"{src(c, s['a'])} {src(c, esce)} {rec(s['a'])} {rec(esce)}")
             righe.append(f"* FROM CLIP NAME: {c['nome']}")
         righe.append(f"* SOURCE FILE: {c['nome']}")
         righe.append("")

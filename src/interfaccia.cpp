@@ -51,6 +51,23 @@ std::string testo_di(const fs::path& p) {
     return std::string(u.begin(), u.end());
 }
 
+// I fili di lavoro passano tutti da qui: un errore imprevisto in uno di loro si scrive nel registro della sessione
+// e finisce lì, invece di chiudere il programma in mezzo a una registrazione (beta 15, sezione 9.107).
+// dopo gira comunque, anche dopo un errore: rimette a posto chi aspettava.
+template <class Lavoro, class Dopo>
+std::thread in_un_filo(const char* che, Lavoro lavoro, Dopo dopo) {
+    return std::thread([che, lavoro = std::move(lavoro), dopo = std::move(dopo)]() mutable {
+        try {
+            lavoro();
+        } catch (const std::exception& e) {
+            std::printf("⚠ %s: unexpected error: %s\n", che, e.what());
+        } catch (...) {
+            std::printf("⚠ %s: unexpected error\n", che);
+        }
+        dopo();
+    });
+}
+
 double dbfs(float picco) { return picco > 1e-6f ? 20.0 * std::log10(picco) : -120.0; }
 
 // L'aux su cui è cablata una porta, da porte.json (mappa_porte.py, sezione 9.58); 0 se non c'è.
@@ -91,11 +108,19 @@ struct App {
     std::unique_ptr<Registrazione> reg;
     std::atomic<int> fase{ferma};
     std::thread lavoro;                               // REC e STOP, che durano qualche secondo
+    std::mutex m_lavoro;                              // chi fa partire e ferma: la pagina, o Windows che si spegne
+    std::atomic<bool> stop_disco{false};              // l'ultima registrazione si è fermata da sola: disco quasi pieno
+    std::atomic<bool> si_spegne{false};               // Windows si spegne: allo STOP solo i file, niente progetto
+    // Il nome scelto da chi registra, consumato dal REC: se la partenza si ferma su un controllo rosso si rimette,
+    // così «Record anyway» registra con quel nome e non con data e ora (sezione 9.107).
+    std::string nome_scelto;                          // solo il filo del server
+    std::atomic<bool> rendi_nome{false};
     std::mutex m;                                     // i testi qui sotto, scritti dai fili di lavoro
     std::string errore_rec, progetto, nomi_atem, nomi_errore, nomi_ora;
     int progetto_stato = 0;                           // sotto m: 0 niente, 1 in costruzione, 2 pronto, 3 non creato
     void* progetto_proc = nullptr;                    // sotto m: la finestra dello script del progetto
     std::string progetto_cartella;                    // sotto m: la registrazione di cui si costruisce il progetto
+    std::string progetto_dopo;                        // sotto m: quella da costruire appena finisce la prima
     std::atomic<int64_t> t_rec_us{0};
     std::atomic<bool> nomi_in_corso{false}, misura_in_corso{false}, esci{false}, disco_rileggi{false};
     std::thread filo_nomi, filo_misura, filo_cerca, filo_ritardi, filo_mappa, filo_ripara;
@@ -250,8 +275,15 @@ static void avvia_progetto(App& a, const std::string& cartella) {
     }
 }
 
+static void avvia_progetto_in_attesa(App& a) {
+    if (a.progetto_dopo.empty()) return;
+    const std::string c = a.progetto_dopo;
+    a.progetto_dopo.clear();
+    avvia_progetto(a, c);
+}
+
 static void guarda_progetto(App& a) {
-    if (a.progetto_stato != 1) return;
+    if (a.progetto_stato != 1) { avvia_progetto_in_attesa(a); return; }
     const bool finito = !a.progetto_proc || WaitForSingleObject(a.progetto_proc, 0) == WAIT_OBJECT_0;
     const std::string j = leggi_file((fs::u8path(a.progetto_cartella) / "progetto.json").wstring());
     const std::string ok = json_valore(j, "ok");
@@ -263,6 +295,24 @@ static void guarda_progetto(App& a) {
         a.progetto = "Resolve project not built: the window closed without reporting the result";
     } else return;
     if (finito && a.progetto_proc) { CloseHandle(a.progetto_proc); a.progetto_proc = nullptr; }
+    // Due progetti insieme si darebbero fastidio in Resolve: allo STOP, se se ne sta costruendo uno chiesto da
+    // Review, quello nuovo aspetta. Lo script scrive l'esito quando ha finito con Resolve.
+    avvia_progetto_in_attesa(a);
+}
+
+// Vero se è la cartella di una registrazione: coi suoi file di servizio, o coi MOV del registratore. Non basta che
+// esista, perché il percorso arriva dalla richiesta.
+static bool cartella_di_registrazione(const std::string& c) {
+    std::error_code ec;
+    const fs::path p = fs::u8path(c);
+    if (c.empty() || c.find('"') != std::string::npos || !fs::is_directory(p, ec)) return false;
+    if (fs::exists(p / "registrazione.json", ec) || fs::exists(p / "atem.jsonl", ec) || fs::exists(p / FILE_IN_CORSO, ec)) return true;
+    for (fs::directory_iterator i(p, ec), fine; !ec && i != fine; i.increment(ec)) {
+        fs::path csv = i->path();
+        std::error_code e2;
+        if (csv.extension() == ".mov" && fs::exists(csv.replace_extension(".csv"), e2)) return true;
+    }
+    return false;
 }
 
 // Per i parametri di un indirizzo mailto: tutto quello che non è lettera o cifra in %XX, gli a capo come %0D%0A.
@@ -284,7 +334,7 @@ static void leggi_formato_atem(App& a) {
     a.formato_chiesto_us = adesso_us();
     if (a.filo_formato.joinable()) a.filo_formato.join();
     a.formato_in_corso = true;
-    a.filo_formato = std::thread([&a, ip = a.imp.atem] {
+    a.filo_formato = in_un_filo("ATEM format", [&a, ip = a.imp.atem] {
         std::string e;
         const std::string r = Python::esegui("stato_atem.py", "--ip " + ip, 15000, e);
         std::lock_guard<std::mutex> l(a.m);
@@ -299,8 +349,7 @@ static void leggi_formato_atem(App& a) {
             a.formato_atem_errore = e.empty() ? json_valore(r, "errore") : e;
             if (a.formato_atem_errore.empty()) a.formato_atem_errore = "no answer";
         }
-        a.formato_in_corso = false;
-    });
+    }, [&a] { a.formato_in_corso = false; });
 }
 
 // Il formato da registrare: quello dell'ATEM se ha risposto da poco, altrimenti quello che arriva a tutte
@@ -381,7 +430,15 @@ static void misura_consegna(App& a) {
     a.consegna_t_us = t;
 }
 
+// Il nome scelto torna nelle impostazioni se la partenza si è fermata su un controllo rosso.
+static void rimetti_nome(App& a) {
+    if (!a.rendi_nome.exchange(false) || !a.imp.nome.empty() || a.nome_scelto.empty()) return;
+    a.imp.nome = a.nome_scelto;
+    a.imp.salva();
+}
+
 std::string stato_json(App& a) {
+    rimetti_nome(a);
     misura_consegna(a);
     usa_trovati(a);
     usa_ritardi(a);
@@ -397,18 +454,22 @@ std::string stato_json(App& a) {
     r += ",\"tc_dal_segnale\":" + std::string(json_si(a.orologio.valido()));
     if (reg) {
         r += ",\"inizio\":\"" + (reg->inizio() >= 0 ? tc_testo(reg->inizio(), a.orologio.cadenza()) : std::string("--")) + "\"";
+        r += ",\"ancora\":[" + std::to_string(reg->ancora_tc()) + "," + std::to_string(reg->ancora_us()) + "]";
         r += ",\"cartella\":" + json_testo(reg->cartella());
         r += ",\"tracce\":" + reg->tracce_json() + ",\"persi\":" + std::to_string(reg->persi());
-        r += ",\"controlli\":" + (reg->controlli_json().empty() ? std::string("[]") : reg->controlli_json());
+        const std::string controlli = reg->controlli_json();
+        r += ",\"controlli\":" + (controlli.empty() ? std::string("[]") : controlli);
         r += ",\"hyperdeck_record\":" + json_testo(reg->hyperdeck_risposta());
     }
+    r += ",\"registro_atem\":" + (rec ? reg->registro_atem_json() : std::string("null"));
+    r += ",\"analisi_in_corso\":" + std::string(json_si(a.analisi.in_corso()));
     if (rec) r += ",\"secondi\":" + json_num((adesso_us() - a.t_rec_us) / 1e6, 1);
     r += ",\"marker\":" + std::to_string(a.marcatore->quanti()) + ",\"elenco_marker\":" + a.marcatore->elenco_json();
     {
         std::lock_guard<std::mutex> l(a.m);
         guarda_progetto(a);
         r += ",\"errore\":" + json_testo(a.errore_rec) + ",\"progetto\":" + json_testo(a.progetto);
-        r += ",\"progetto_stato\":" + std::to_string(a.progetto_stato);
+        r += ",\"progetto_stato\":" + std::to_string(a.progetto_stato) + ",\"progetto_cartella\":" + json_testo(a.progetto_cartella);
         r += ",\"nomi_letti\":" + json_testo(a.nomi_ora) + ",\"nomi_errore\":" + json_testo(a.nomi_errore);
         r += ",\"formato\":{\"modo\":" + json_testo(a.imp.modo) + ",\"fonte\":" + json_testo(a.formato_fonte) +
              ",\"drop\":" + json_si(a.orologio.cadenza().drop) + ",\"atem_numero\":" + std::to_string(a.formato_atem_numero) +
@@ -491,7 +552,8 @@ std::string stato_json(App& a) {
     const bool c_e = !a.imp.cartella.empty() &&
                      GetDiskFreeSpaceExW(fs::u8path(a.imp.cartella).c_str(), &libero, &totale, nullptr);
     r += ",\"disco\":{\"esiste\":" + std::string(json_si(c_e)) + ",\"libero_gb\":" + json_num(libero.QuadPart / 1e9, 1) +
-         ",\"totale_gb\":" + json_num(totale.QuadPart / 1e9, 1) + ",\"mb_s\":" + json_num(a.disco_mb_s) + "}";
+         ",\"totale_gb\":" + json_num(totale.QuadPart / 1e9, 1) + ",\"mb_s\":" + json_num(a.disco_mb_s) +
+         ",\"stop\":" + json_si(a.stop_disco) + "}";
     r += ",\"misura\":{\"in_corso\":" + std::string(json_si(a.misura_in_corso)) + ",\"mb_s\":" + json_num(a.misura_mb_s) +
          ",\"cartella\":" + json_testo(a.misura_cartella) + "}";
     r += ",\"impostazioni\":" + a.imp.json();
@@ -504,13 +566,14 @@ std::string cartelle_json(const std::string& percorso) {
     if (percorso.empty() || !fs::is_directory(p, ec))
         return "{\"percorso\":" + json_testo(percorso) + ",\"errore\":\"folder not found\",\"cartelle\":[]}";
     std::vector<std::string> v;
-    for (const auto& e : fs::directory_iterator(p, fs::directory_options::skip_permission_denied, ec)) {
+    for (fs::directory_iterator i(p, fs::directory_options::skip_permission_denied, ec), fine; !ec && i != fine && v.size() < 1000; i.increment(ec)) {
         std::error_code e2;
-        if (!e.is_directory(e2)) continue;
-        const DWORD at = GetFileAttributesW(e.path().c_str());
+        if (!i->is_directory(e2)) continue;
+        const DWORD at = GetFileAttributesW(i->path().c_str());
         if (at != INVALID_FILE_ATTRIBUTES && (at & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))) continue;
-        v.push_back(testo_di(e.path().filename()));
-        if (v.size() >= 1000) break;
+        try {
+            v.push_back(testo_di(i->path().filename()));
+        } catch (const std::exception&) {}             // un nome che non si può scrivere in UTF-8: si salta lui, non l'elenco
     }
     std::sort(v.begin(), v.end());
     std::string r = "{\"percorso\":" + json_testo(testo_di(p)) + ",\"su\":" +
@@ -535,7 +598,7 @@ void leggi_nomi(App& a) {
     if (a.nomi_in_corso || a.imp.atem.empty()) return;
     if (a.filo_nomi.joinable()) a.filo_nomi.join();
     a.nomi_in_corso = true;
-    a.filo_nomi = std::thread([&a, ip = a.imp.atem] {
+    a.filo_nomi = in_un_filo("ATEM names", [&a, ip = a.imp.atem] {
         std::string e;
         const std::string r = Python::esegui("nomi_atem.py", "--atem " + ip, 15000, e);
         char ora[16];
@@ -552,8 +615,7 @@ void leggi_nomi(App& a) {
         } else {
             a.nomi_errore = err.empty() ? "unrecognised response" : err;
         }
-        a.nomi_in_corso = false;
-    });
+    }, [&a] { a.nomi_in_corso = false; });
 }
 
 // ATEM e HyperDeck cercati in rete, in un filo suo. Quello che trova lo mette nelle impostazioni il
@@ -562,8 +624,8 @@ void cerca(App& a) {
     if (a.cerca_in_corso) return;
     if (a.filo_cerca.joinable()) a.filo_cerca.join();
     a.cerca_in_corso = true;
-    a.filo_cerca = std::thread([&a] {
-        const Apparecchi r = cerca_apparecchi();
+    a.filo_cerca = in_un_filo("network search", [&a] {
+        const Apparecchi r = cerca_apparecchi(&a.esci);
         std::string t;
         for (const auto& x : r.atem) t += " ATEM " + x;
         for (const auto& x : r.hyperdeck) t += " HyperDeck " + x;
@@ -573,8 +635,7 @@ void cerca(App& a) {
             a.trovati = r;
         }
         a.cerca_nuovi = true;
-        a.cerca_in_corso = false;
-    });
+    }, [&a] { a.cerca_in_corso = false; });
 }
 
 void usa_trovati(App& a) {
@@ -632,6 +693,8 @@ std::string confronta(const std::vector<Stacco>& rif, const std::vector<Stacco>&
         }
         if (std::abs(meglio) <= 12) d.push_back(meglio);
     }
+    if (d.size() < 4 && porta.size() >= 4)
+        return "the cuts arrive more than 12 frames away from the reference: type the delay by hand, 25 frames at most";
     if (d.size() < 4) return "only " + std::to_string(d.size()) + " cuts in common with the reference";
     std::vector<int> o = d;
     std::sort(o.begin(), o.end());
@@ -640,7 +703,6 @@ std::string confronta(const std::vector<Stacco>& rif, const std::vector<Stacco>&
     if (uguali * 4 < static_cast<long long>(d.size()) * 3)
         return "inconsistent cuts: " + std::to_string(uguali) + " of " + std::to_string(d.size()) + " at " + std::to_string(m);
     if (m < 0) return "the input is " + std::to_string(-m) + " frames ahead of the reference: the reference is not valid";
-    if (m > 60) return "more than 60 frames";
     ritardo = m;
     return std::to_string(uguali) + " of " + std::to_string(d.size()) + " cuts at " + std::to_string(m) + " frames";
 }
@@ -721,13 +783,14 @@ std::string misura_ritardi(App& a, const std::string& query, int& codice) {
     if (a.filo_ritardi.joinable()) a.filo_ritardi.join();
     a.ritardi_in_corso = true;
     const std::string ferma_arg = argomento_ferma(FERMA_RITARDI);
-    a.filo_ritardi = std::thread([&a, scelte, rif, lista, ferma_arg, ip = a.imp.atem] {
+    a.filo_ritardi = in_un_filo("delay measurement", [&a, scelte, rif, lista, ferma_arg, ip = a.imp.atem] {
         std::vector<Ingresso*> coinvolti{a.ingressi[rif].get()};
         for (size_t k : scelte) coinvolti.push_back(a.ingressi[k].get());
         for (Ingresso* in : coinvolti) in->misura_luce(true);
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         std::string e;
-        const std::string r = Python::esegui("ritardi_porte.py", "--atem " + ip + (lista.empty() ? "" : " --aux " + lista) + ferma_arg, 60000, e);
+        const std::string r = Python::esegui("ritardi_porte.py", "--atem " + ip + (lista.empty() ? "" : " --aux " + lista) + ferma_arg, 60000, e,
+                                             file_ferma(FERMA_RITARDI));
         togli_ferma(FERMA_RITARDI);
         std::this_thread::sleep_for(std::chrono::milliseconds(600));   // l'ultimo stacco arriva anche alle porte in ritardo
         for (Ingresso* in : coinvolti) in->misura_luce(false);
@@ -759,8 +822,7 @@ std::string misura_ritardi(App& a, const std::string& query, int& codice) {
         a.ritardi_esito = esito;
         a.ritardi_trovati = trovati;
         a.ritardi_nuovi = true;
-        a.ritardi_in_corso = false;
-    });
+    }, [&a] { a.ritardi_in_corso = false; });
     return "{\"ok\":true,\"riferimento\":" + json_testo(a.ingressi[rif]->nome()) + "}";
 }
 
@@ -784,10 +846,11 @@ std::string mappa_ingressi(App& a, const std::string& query, int& codice) {
         a.mappa_esito = "null";
     }
     const std::string ferma_arg = argomento_ferma(FERMA_MAPPA);
-    a.filo_mappa = std::thread([&a, aux, ferma_arg, ip = a.imp.atem] {
+    a.filo_mappa = in_un_filo("input map", [&a, aux, ferma_arg, ip = a.imp.atem] {
         std::printf("input map: started, ATEM %s%s\n", ip.c_str(), aux.empty() ? "" : (", aux " + aux).c_str());
         std::string e;
-        const std::string r = Python::esegui("mappa_porte.py", "--nel-registratore --atem " + ip + (aux.empty() ? "" : " --aux " + aux) + ferma_arg, 300000, e);
+        const std::string r = Python::esegui("mappa_porte.py", "--nel-registratore --atem " + ip + (aux.empty() ? "" : " --aux " + aux) + ferma_arg, 300000, e,
+                                             file_ferma(FERMA_MAPPA));
         togli_ferma(FERMA_MAPPA);
         std::printf("%s", r.c_str());               // nel registro della sessione, riga per riga
         // L'esito è l'ultima riga che comincia con «{».
@@ -803,8 +866,7 @@ std::string mappa_ingressi(App& a, const std::string& query, int& codice) {
         if (esito.empty()) esito = "{\"ok\":false,\"errore\":" + json_testo(e.empty() ? "the input map script gave no result" : e) + "}";
         std::lock_guard<std::mutex> l(a.m);
         a.mappa_esito = esito;
-        a.mappa_in_corso = false;
-    });
+    }, [&a] { a.mappa_in_corso = false; });
     return "{\"ok\":true}";
 }
 
@@ -835,12 +897,15 @@ std::string avvia_rec(App& a, const std::string& query, int& codice) {
     if (a.fase != ferma) { codice = 409; return "{\"errore\":\"already recording\"}"; }
     if (a.ritardi_in_corso) { codice = 409; return "{\"errore\":\"delay measurement in progress: the ATEM program is changing\"}"; }
     if (a.mappa_in_corso) { codice = 409; return "{\"errore\":\"the input map is being made: the ATEM aux outputs are changing\"}"; }
+    std::lock_guard<std::mutex> ll(a.m_lavoro);
     if (a.lavoro.joinable()) a.lavoro.join();
     std::error_code ec;
     if (a.imp.cartella.empty() || !fs::is_directory(fs::u8path(a.imp.cartella), ec)) {
         codice = 409;
         return "{\"errore\":\"choose the destination\"}";
     }
+    rimetti_nome(a);
+    a.nome_scelto = a.imp.nome;
     if (a.imp.nome.empty()) a.imp.nome = nome_registrazione();
     a.imp.salva();
     // Le righe da registrare: quelle armate nella pagina, fra le porte che si sono aperte.
@@ -903,61 +968,92 @@ std::string avvia_rec(App& a, const std::string& query, int& codice) {
     a.imp.salva();
     // L'ascolto da fermo lascia l'ATEM al registro della registrazione: mai due agganci insieme.
     a.ascolto.ferma();
-    a.reg = std::make_unique<Registrazione>(v, a.orologio, a.marcatore.get());
+    a.reg = std::make_unique<Registrazione>(v, a.orologio, a.marcatore.get(), p);
     {
         std::lock_guard<std::mutex> l(a.m);
         a.errore_rec.clear();
-        a.progetto.clear();
-        a.progetto_stato = 0;
+        // Un progetto che si sta costruendo da Review va avanti e resta il suo: ha la sua cartella in /stato.
+        guarda_progetto(a);
+        if (a.progetto_stato != 1) {
+            a.progetto.clear();
+            a.progetto_stato = 0;
+            a.progetto_cartella.clear();
+        }
     }
+    a.stop_disco = false;
     a.fase = partenza;
-    a.lavoro = std::thread([&a, p] {
+    a.lavoro = in_un_filo("recording start", [&a] {
+        // Il REC ha la precedenza su tutto: ferma il System check, che prova il processore al massimo. La riparazione
+        // delle registrazioni interrotte si ferma da sola quando vede la fase cambiare (sezione 9.107).
+        if (a.analisi.in_corso()) {
+            std::printf("the system check is stopped by REC\n");
+            a.analisi.ferma();
+        }
         std::string e;
         a.t_rec_us = adesso_us();
-        if (a.reg->avvia(p, e)) {
+        if (a.reg->avvia(e)) {
             a.t_rec_us = adesso_us();
             a.fase = registra;
         } else {
+            if (a.reg->fermata_dal_rosso()) a.rendi_nome = true;
             std::lock_guard<std::mutex> l(a.m);
             a.errore_rec = e;
-            a.fase = ferma;
             std::printf("⚠ recording did not start: %s\n", e.c_str());
         }
-    });
+    }, [&a] { if (a.fase == partenza) a.fase = ferma; });
     return "{\"ok\":true,\"cartella\":" + json_testo(p.cartella) + "}";
 }
 
 std::string ferma_rec(App& a, int& codice) {
     if (a.fase != registra) { codice = 409; return "{\"errore\":\"not recording\"}"; }
+    std::lock_guard<std::mutex> ll(a.m_lavoro);
+    if (a.fase != registra) { codice = 409; return "{\"errore\":\"not recording\"}"; }
     if (a.lavoro.joinable()) a.lavoro.join();
     a.fase = fine;
-    a.lavoro = std::thread([&a] {
+    a.lavoro = in_un_filo("recording stop", [&a] {
         a.reg->ferma();
         const std::string c = a.reg->cartella();
         scrivi_file((fs::u8path(c) / "carico.json").wstring(), a.carico.statistica_json() + "\n");
-        std::error_code ec;
-        const bool registro = fs::exists(fs::u8path(c) / "atem.jsonl", ec);
+        if (a.si_spegne) return;
         // Senza progetto Resolve i file per il montaggio si scrivono lo stesso allo STOP: tagli.csv, FCPXML,
         // XML di Premiere ed EDL, senza finestra e senza Resolve. Prima arrivavano solo col tasto PROGETTO
         // (un tester, 7 dicembre 2026, sezione 9.104). Fuori dal lucchetto: la pagina intanto risponde.
+        // Anche senza il registro dell'ATEM, e lo stesso vale per il progetto: la clip multicamera c'è, i tagli no.
+        // Fino alla beta 14 senza ATEM non nasceva niente, mentre pagina e README la promettevano (sezione 9.107).
         std::string file_montaggio;
-        if (!a.imp.resolve && registro) {
+        if (!a.imp.resolve) {
             std::string e;
             Python::esegui("progetto_da_registratore.py", "\"" + c + "\" --atem --senza-resolve", 300000, e);
             const std::string j = leggi_file((fs::u8path(c) / "progetto.json").wstring());
-            file_montaggio = json_valore(j, "ok") == "true" ? "cut list, FCPXML, Premiere XML and EDL written"
-                             : "cut list not written: " + (j.empty() ? (e.empty() ? std::string("no result") : e) : json_valore(j, "testo"));
+            file_montaggio = json_valore(j, "ok") == "true" ? json_valore(j, "testo")
+                             : "files for editing not written: " + (j.empty() ? (e.empty() ? std::string("no result") : e) : json_valore(j, "testo"));
         }
         std::lock_guard<std::mutex> l(a.m);
-        a.progetto_stato = 0;
-        if (!a.imp.resolve)
-            a.progetto = "Resolve project not requested: use the Project button" + (file_montaggio.empty() ? "" : "; " + file_montaggio);
-        else if (!registro)
-            a.progetto = "no ATEM log: the Resolve project cannot be built";
+        guarda_progetto(a);
+        if (!a.imp.resolve) {
+            if (a.progetto_stato != 1) {
+                a.progetto_stato = 0;
+                a.progetto_cartella = c;
+                const std::string coda = "Resolve project not requested";
+                if (file_montaggio.find(coda) == std::string::npos) file_montaggio += "; " + coda;
+                a.progetto = file_montaggio + ": use the Project button";
+            }
+        } else if (a.progetto_stato == 1) a.progetto_dopo = c;
         else avvia_progetto(a, c);
-        a.fase = ferma;
-    });
+    }, [&a] { a.fase = ferma; });
     return "{\"ok\":true}";
+}
+
+// Una volta al secondo: col disco quasi pieno la registrazione si ferma da sola, come se qualcuno avesse premuto STOP
+// (Andrea, 22 dicembre 2026, sezione 9.108). Fino alla beta 14 avvisava e basta, e i file si troncavano.
+static void guarda_disco(App& a) {
+    {
+        std::lock_guard<std::mutex> ll(a.m_lavoro);
+        if (a.fase != registra || !a.reg->disco_agli_sgoccioli()) return;
+        a.stop_disco = true;
+    }
+    int codice = 200;
+    ferma_rec(a, codice);
 }
 
 bool rispondi(App& a, const std::string& percorso, const std::string& query, std::string& corpo, std::string& tipo, int& codice) {
@@ -977,6 +1073,8 @@ bool rispondi(App& a, const std::string& percorso, const std::string& query, std
         return true;
     }
     if (percorso == "/analisi/avvia") {
+        // La prova di codifica prende tutto il processore: mai insieme alla mappa o ai ritardi, che lo usano per vedere i tagli.
+        if (a.mappa_in_corso || a.ritardi_in_corso) { codice = 409; corpo = "{\"errore\":\"wait until the ATEM is restored\"}"; return true; }
         if (a.fase != ferma) { codice = 409; corpo = "{\"errore\":\"the system check cannot run while recording\"}"; return true; }
         a.analisi.avvia(a.imp);
         a.analisi_avviata = true;
@@ -1039,7 +1137,7 @@ bool rispondi(App& a, const std::string& percorso, const std::string& query, std
         std::error_code ec;
         const std::string c = parametro_query(query, "percorso");
         fs::create_directories(fs::u8path(c), ec);
-        corpo = ec ? "{\"errore\":" + json_testo("cannot create the folder: " + ec.message()) + "}" : "{\"ok\":true}";
+        corpo = ec ? "{\"errore\":" + json_testo("cannot create the folder: " + messaggio(ec)) + "}" : "{\"ok\":true}";
         return true;
     }
     if (percorso == "/misura-disco") {
@@ -1050,12 +1148,11 @@ bool rispondi(App& a, const std::string& percorso, const std::string& query, std
             a.misura_in_corso = true;
             a.misura_cartella = c;
             a.misura_mb_s = -1;
-            a.filo_misura = std::thread([&a, c] {
+            a.filo_misura = in_un_filo("drive measurement", [&a, c] {
                 const double v = misura_disco(c);
                 a.misura_mb_s = v;
                 a.disco_rileggi = true;        // la velocità del disco scelto si rilegge
-                a.misura_in_corso = false;
-            });
+            }, [&a] { a.misura_in_corso = false; });
         }
         corpo = "{\"in_corso\":" + std::string(json_si(a.misura_in_corso)) + ",\"mb_s\":" + json_num(a.misura_mb_s) +
                 ",\"cartella\":" + json_testo(a.misura_cartella) + "}";
@@ -1066,7 +1163,7 @@ bool rispondi(App& a, const std::string& percorso, const std::string& query, std
         // ?da=N salta i primi N valori.
         size_t da = 0;
         try { da = static_cast<size_t>(std::stoul(parametro_query(query, "da"))); } catch (...) {}
-        std::string j = "{\"passo_s\":" + json_num(Ingresso::PASSO_STORIA / 25.0, 2) + ",\"ingressi\":[";
+        std::string j = "{\"passo_s\":" + json_num(Ingresso::PASSO_STORIA / a.orologio.cadenza().fps(), 4) + ",\"ingressi\":[";
         for (size_t k = 0; k < a.ingressi.size(); ++k) {
             const std::vector<float> s = a.ingressi[k]->storia(da);
             j += std::string(k ? "," : "") + "{\"n\":" + std::to_string(k) + ",\"db\":[";
@@ -1099,7 +1196,6 @@ bool rispondi(App& a, const std::string& percorso, const std::string& query, std
     if (percorso == "/rec") { corpo = avvia_rec(a, query, codice); return true; }
     if (percorso == "/stop") { corpo = ferma_rec(a, codice); return true; }
     if (percorso == "/progetto") {      // il tasto PROGETTO: rifà il progetto dell'ultima registrazione, o di quella scelta in Review
-        std::error_code ec;
         if (a.fase != ferma) { codice = 409; corpo = "{\"errore\":\"the project can be built only when recording is stopped\"}"; return true; }
         std::string c = parametro_query(query, "cartella");
         if (c.find('"') != std::string::npos) { codice = 409; corpo = "{\"errore\":\"invalid folder name\"}"; return true; }
@@ -1107,9 +1203,8 @@ bool rispondi(App& a, const std::string& percorso, const std::string& query, std
             if (!a.reg) { codice = 409; corpo = "{\"errore\":\"no recording to build it from\"}"; return true; }
             c = a.reg->cartella();
         }
-        if (!fs::exists(fs::u8path(c) / "atem.jsonl", ec)) {
-            codice = 409; corpo = "{\"errore\":\"no ATEM log: the Resolve project cannot be built\"}"; return true;
-        }
+        // Anche senza il registro dell'ATEM: nascono la clip multicamera e una timeline senza tagli.
+        if (!cartella_di_registrazione(c)) { codice = 409; corpo = "{\"errore\":\"not a recording folder\"}"; return true; }
         std::lock_guard<std::mutex> l(a.m);
         guarda_progetto(a);
         if (a.progetto_stato == 1) { codice = 409; corpo = "{\"errore\":\"the project is already being built\"}"; return true; }
@@ -1146,16 +1241,9 @@ bool rispondi(App& a, const std::string& percorso, const std::string& query, std
     // Apre in Esplora risorse la cartella di una registrazione: solo una cartella con registrazione.json o coi MOV
     // del registratore, mai un percorso qualunque arrivato dalla richiesta.
     if (percorso == "/apri-cartella") {
-        std::error_code ec;
         const std::string c = parametro_query(query, "cartella");
+        if (!cartella_di_registrazione(c)) { codice = 409; corpo = "{\"errore\":\"not a recording folder\"}"; return true; }
         const fs::path p = fs::u8path(c);
-        bool del_registratore = !c.empty() && fs::is_directory(p, ec) && (fs::exists(p / "registrazione.json", ec) || fs::exists(p / FILE_IN_CORSO, ec));
-        if (!del_registratore && !c.empty() && fs::is_directory(p, ec))
-            for (const auto& e : fs::directory_iterator(p, ec)) {
-                fs::path csv = e.path();
-                if (csv.extension() == ".mov" && fs::exists(csv.replace_extension(".csv"), ec)) { del_registratore = true; break; }
-            }
-        if (!del_registratore) { codice = 409; corpo = "{\"errore\":\"not a recording folder\"}"; return true; }
         ShellExecuteW(nullptr, L"open", p.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         corpo = "{\"ok\":true}";
         return true;
@@ -1165,9 +1253,7 @@ bool rispondi(App& a, const std::string& percorso, const std::string& query, std
     if (percorso == "/hyperdeck/elenco" || percorso == "/hyperdeck/usa") {
         std::error_code ec;
         const std::string reg = parametro_query(query, "registrazione"), clip = parametro_query(query, "cartella");
-        if (reg.empty() || !fs::exists(fs::u8path(reg) / "atem.jsonl", ec)) {
-            codice = 409; corpo = "{\"errore\":\"the recording folder has no ATEM log\"}"; return true;
-        }
+        if (!cartella_di_registrazione(reg)) { codice = 409; corpo = "{\"errore\":\"not a recording folder\"}"; return true; }
         if (clip.empty() || !fs::is_directory(fs::u8path(clip), ec)) {
             codice = 409; corpo = "{\"errore\":\"HyperDeck clip folder not found\"}"; return true;
         }
@@ -1223,6 +1309,13 @@ bool rispondi(App& a, const std::string& percorso, const std::string& query, std
         }
         corpo = prerequisiti_json();
         corpo.insert(corpo.size() - 1, ",\"saltati\":[" + saltati + "]");
+        return true;
+    }
+    // Windows Update nelle Impostazioni di Windows, dal tasto accanto all'avviso giallo (Andrea, 8 dicembre 2026): la
+    // pausa la mette chi usa il computer, il registratore non cambia niente del sistema.
+    if (percorso == "/aggiornamenti") {
+        const bool ok = reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", L"ms-settings:windowsupdate", nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+        corpo = ok ? "{\"ok\":true}" : "{\"errore\":\"Windows Settings did not open: Settings › Windows Update › Pause updates\"}";
         return true;
     }
     // Il manuale d'uso in PDF, accanto al programma (sezione 9.77): lo apre il lettore PDF della macchina.
@@ -1321,14 +1414,29 @@ int interfaccia(bool controllo, Apertura apertura) {
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) { std::printf("COM initialisation failed\n"); return 1; }
     auto a = std::make_unique<App>();
     a->imp.carica();
+    a->marcatore = std::make_unique<Marcatore>("", [o = &a->orologio] { return o->cadenza(); }, [] { return -1; });
+    // La porta prima di tutto il resto: un secondo registratore aperto per sbaglio esce qui, senza aver aperto le schede
+    // né cominciato niente. Fino alla beta 14 la prendeva per ultima e uscendo andava in crash (sezione 9.107).
+    std::string e;
+    if (!a->marcatore->prendi_porta(a->imp.porta, e)) {
+        std::printf("⚠ %s: is another recorder already open?\n", e.c_str());
+        // Col doppio clic la console si chiude subito: il motivo va detto in una finestra.
+        if (apertura == Apertura::finestra) {
+            const std::wstring testo = L"The recorder cannot start: port " + std::to_wstring(a->imp.porta) + L" is already in use.\n\n"
+                                       L"Another Multicam Timecode Sync Recorder is probably already open: close it, or use that one.";
+            MessageBoxW(nullptr, testo.c_str(), L"Multicam Timecode Sync Recorder", MB_OK | MB_ICONWARNING);
+        }
+        a.reset();
+        CoUninitialize();
+        return 1;
+    }
     a->da_controllare = controllo_da_rifare(a->perche) || controllo;
     if (controllo && a->perche.empty()) a->perche = "check requested";
     a->porte = porte_decklink();
     for (const Porta& p : a->porte)
         if (p.ingresso) a->porte_ingresso.push_back(&p);
-    a->marcatore = std::make_unique<Marcatore>("", [o = &a->orologio] { return o->cadenza(); }, [] { return -1; });
     a->marcatore->stato = [&] { return stato_json(*a); };
-    // Il server serve una richiesta alla volta: le pagine e i comandi rispondono subito, quello che
+    // Il server serve una richiesta alla volta, i marker a parte: le pagine e i comandi rispondono subito, quello che
     // dura (REC, STOP, misure, nomi dall'ATEM) va in un filo suo e la pagina ne segue lo stato.
     a->marcatore->pagine = [&](const std::string& percorso, const std::string& query, std::string& corpo, std::string& tipo) {
         int codice = 200;
@@ -1347,24 +1455,21 @@ int interfaccia(bool controllo, Apertura apertura) {
     // Indirizzi non scritti: si cercano subito, così chi apre il registratore trova già l'ATEM.
     if (a->imp.atem.empty() || a->imp.hyperdeck.empty()) cerca(*a);
     else leggi_nomi(*a);
-    std::string e;
-    if (!a->marcatore->ascolta(a->imp.porta, e)) {
-        std::printf("⚠ %s: is another recorder already open?\n", e.c_str());
-        // Col doppio clic la console si chiude subito: il motivo va detto in una finestra.
-        if (apertura == Apertura::finestra)
-            MessageBoxW(nullptr, L"The recorder cannot start: port 8811 is already in use.\n\nAnother Multicam Timecode Sync Recorder is probably already open: "
-                                 L"close it, or use that one.", L"Multicam Timecode Sync Recorder", MB_OK | MB_ICONWARNING);
-        a->marcatore.reset();
-        a.reset();
-        CoUninitialize();
-        return 1;
-    }
-    // Le registrazioni rimaste a metà nella destinazione si riparano da sole, in un filo suo (vedi ripara.h).
-    // Solo qui, dopo la porta: un secondo registratore aperto per sbaglio esce sopra senza toccare niente.
-    a->filo_ripara = std::thread([d = a->imp.cartella, p = a.get()] {
-        const int n = ripara_interrotte(d, &p->esci);
-        if (n > 0) std::printf("interrupted recordings repaired at start: %d\n", n);
-    });
+    a->marcatore->servi_da_qui();
+    // Le registrazioni rimaste a metà nella destinazione si riparano da sole, in un filo suo (vedi ripara.h). Un REC la
+    // ferma subito e lei ricomincia allo STOP: la diretta non aspetta una riparazione, e il disco è tutto suo.
+    a->filo_ripara = in_un_filo("repair of interrupted recordings", [d = a->imp.cartella, p = a.get()] {
+        for (bool interrotta = true; interrotta && !p->esci;) {
+            while (!p->esci && p->fase != ferma) std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            interrotta = false;
+            const int n = ripara_interrotte(d, [&] {
+                if (p->fase != ferma) interrotta = true;
+                return interrotta || p->esci;
+            });
+            if (n > 0) std::printf("interrupted recordings repaired at start: %d\n", n);
+            if (interrotta && !p->esci) std::printf("the repair of interrupted recordings waits for the STOP\n");
+        }
+    }, [] {});
     const std::string url = "http://localhost:" + std::to_string(a->imp.porta) + "/";
     std::printf("mtsrec: the page is %s\n"
                 "while recording, Enter adds a marker, optionally preceded by text (\"red applause\"); "
@@ -1379,7 +1484,15 @@ int interfaccia(bool controllo, Apertura apertura) {
             if (a->ritardi_in_corso) return {"Delay measurement in progress: it is switching the ATEM program and aux outputs.", true};
             if (a->mappa_in_corso) return {"Input map in progress: it is switching the ATEM aux outputs.", true};
             return {};
-        }, [&a] { ferma_scritture_atem(*a); });
+        }, [&a] { ferma_scritture_atem(*a); }, [&a] {
+            // Windows si spegne lo stesso, con una registrazione in corso: restano pochi secondi e si chiudono i file.
+            // Il progetto Resolve si fa dopo, col tasto Project.
+            a->si_spegne = true;
+            int codice = 200;
+            std::printf("⚠ Windows is shutting down: closing the recording\n");
+            ferma_rec(*a, codice);
+            for (int k = 0; k < 90 && a->fase != ferma; ++k) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        });
         // Aperto col doppio clic la console è solo sua e si nasconde; da un terminale resta.
         DWORD processi[2];
         if (GetConsoleProcessList(processi, 2) == 1) ShowWindow(GetConsoleWindow(), SW_HIDE);
@@ -1399,8 +1512,9 @@ int interfaccia(bool controllo, Apertura apertura) {
         }
     }).detach();
 
-    while (!a->esci) {
+    for (int giro = 1; !a->esci; ++giro) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (giro % 10 == 0) guarda_disco(*a);
         if (finestra.chiusa()) a->esci = true;            // chiusa da chi la usa: lei ha già chiesto se si può
         if (tast->esci) {
             tast->esci = false;
@@ -1413,8 +1527,9 @@ int interfaccia(bool controllo, Apertura apertura) {
             righe.swap(tast->righe);
         }
         for (const std::string& r : righe) {
-            if (a->marcatore->attivo()) a->marcatore->da_tastiera(r);
-            else std::printf("not recording: no marker added\n");
+            if (!a->marcatore->attivo()) std::printf("not recording: no marker added\n");
+            else if (!utf8_valido(r)) std::printf("marker not added: the text is not readable\n");
+            else a->marcatore->da_tastiera(r);
         }
     }
     tast->finito = true;
@@ -1441,6 +1556,8 @@ int interfaccia(bool controllo, Apertura apertura) {
     a->ascolto.ferma();
     *passo = "recording thread";
     if (a->lavoro.joinable()) a->lavoro.join();
+    *passo = "system check";
+    a->analisi.ferma();
     *passo = "ATEM names";
     if (a->filo_nomi.joinable()) a->filo_nomi.join();
     *passo = "ATEM format";

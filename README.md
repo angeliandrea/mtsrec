@@ -15,10 +15,11 @@ editing project with the cuts and dissolves that went on air.
   1080i at 50, 59.94 and 60, and 2160p (experimental).
 - Records the SDI audio, also as **Broadcast WAV** files that carry the same timecode.
 - Logs every **cut and dissolve** of the ATEM over the network (read only), and **markers** you add while
-  recording, from the keyboard or the page.
+  recording, from the keyboard, the page or the network (Bitfocus Companion).
 - At the end it creates the **DaVinci Resolve project** with a multicam clip and a timeline identical to
   the live program, and exports **XML and EDL for Adobe Premiere Pro**.
 - Brings in the clips of a **HyperDeck** recorder on the same timeline.
+- Stops by itself when about one minute of space is left on the drive, so that every file is closed properly.
 - Checks the computer first (cards, CPU, drives, Windows settings) and proposes only what the machine
   can really handle, measured.
 
@@ -27,7 +28,7 @@ editing project with the cuts and dissolves that went on air.
 - Windows 10 or 11, 64-bit
 - One or more Blackmagic DeckLink capture cards with **Blackmagic Desktop Video 16** or later
 - An ATEM switcher on the same network, for cuts and names (optional: without it the files are recorded
-  with their timecode, and the project has no cuts)
+  with their timecode, and the project gets the multicam clip and a timeline without cuts)
 - DaVinci Resolve Studio for the automatic project (optional)
 - Microsoft Edge WebView2 Runtime, already present on Windows 11 (without it the recorder opens in the
   web browser and works the same)
@@ -44,8 +45,11 @@ The user manual is installed with the program (Help button or F1) and is also in
 
 ## Privacy
 
-The program sends nothing over the internet by itself. On the local network it talks only to the ATEM
-and HyperDeck addresses you enter. A test report is created only when you ask for it: you see what is
+The program sends nothing over the internet by itself. On the local network it talks to the ATEM and
+HyperDeck addresses in Setup. If one of the two is empty, when it opens it looks for that device among the
+addresses of the local network, and uses the first one it finds. Its page answers on port 8811 to the other
+computers of the same network too, with no password, if Windows Firewall allows it: that is how a Stream Deck
+adds markers. A test report is created only when you ask for it: you see what is
 inside, it is saved on your Desktop, and you decide whether and how to send it. See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
 
 ## Code signing
@@ -66,7 +70,9 @@ does it from scratch on every push, and is the reference.
 3. The Python 3.13 embeddable package and the Microsoft.Web.WebView2 NuGet package, unpacked in one
    folder named by the `MTSREC_DEPS` environment variable
 4. `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release` and `cmake --build build`
-5. The installer: `py installatore/crea-msi.py --build build --wix <WiX Toolset 3.14 folder>`
+5. The installer: `py installatore/crea-msi.py --build build --wix <WiX Toolset 3.14 folder> --uscita <output folder>`
+6. The tests: `py prove/tutte.py build`. They use a fake ATEM on this computer and need no hardware; the workflow
+   runs them on every push
 
 Comments in the source and the build scripts are in Italian; everything the user sees is in English.
 
@@ -81,4 +87,5 @@ the Blackmagic DeckLink SDK in [`third_party/decklink-sdk/`](third_party/decklin
 
 ATEM, DeckLink, HyperDeck, DaVinci Resolve, Desktop Video and Blackmagic Design are trademarks of
 Blackmagic Design Pty Ltd. This project is not affiliated with or endorsed by Blackmagic Design. Adobe and
-Premiere Pro are trademarks of Adobe.
+Premiere Pro are trademarks of Adobe. DNxHD and DNxHR are trademarks of Avid Technology, Inc.: the video is
+written with the VC-3 encoder of FFmpeg, compatible with them.

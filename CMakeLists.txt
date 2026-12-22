@@ -25,13 +25,15 @@ set(CMAKE_CXX_STANDARD 20)
 # La versione in un posto solo, VERSIONE.txt, che legge anche l'installatore (sezione 9.73).
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSIONE.txt" WINISO_VERSIONE LIMIT_COUNT 1)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSIONE.txt")
-# In numeri per la scheda «Dettagli» del file e per l'MSI: «0.9 beta 6» diventa 0.9.6, «1.0» 1.0.0.
+# In numeri per la scheda «Dettagli» del file e per l'MSI: «0.9 beta 6» diventa 0.9.6, «0.9» 0.9.1000. La definitiva
+# deve essere più alta delle sue beta, se no Windows la prende per più vecchia e l'installatore la rifiuta (9.107).
+# La stessa regola sta in installatore/crea-msi.py.
 if(NOT WINISO_VERSIONE MATCHES "^([0-9]+)\\.([0-9]+)( beta ([0-9]+))?$")
     message(FATAL_ERROR "VERSIONE.txt: «${WINISO_VERSIONE}» non è nella forma «0.9 beta 6» o «1.0»")
 endif()
 set(WINISO_V1 ${CMAKE_MATCH_1})
 set(WINISO_V2 ${CMAKE_MATCH_2})
-set(WINISO_V3 0)
+set(WINISO_V3 1000)
 if(CMAKE_MATCH_4)
     set(WINISO_V3 ${CMAKE_MATCH_4})
 endif()
@@ -123,6 +125,7 @@ add_executable(mtsrec
     src/interfaccia.cpp
     src/finestra.cpp
     src/mtsrec.rc
+    src/mtsrec.manifest
     "${DECKLINK_GEN}/DeckLinkAPI_i.c")
 target_include_directories(mtsrec PRIVATE "${DECKLINK_GEN}" "${CMAKE_CURRENT_BINARY_DIR}")   # versione.h per mtsrec.rc
 # WebView2 per la finestra del registratore (sezione 9.61): solo intestazioni e il caricatore statico
@@ -147,7 +150,7 @@ set(WINISO_PYTHON_DIR "${MTSREC_DEPS}/python-3.13.17-embed-amd64"
 set(WINISO_SCRIPT
     registro_atem.py mappa_porte.py nomi_atem.py ritardi_porte.py progetto_da_registratore.py crea_progetto_resolve.py
     genera_fcpxml.py genera_premiere.py tagli_da_atem.py clip_hyperdeck.py rapporto_prova.py cadenza.py stato_atem.py
-    elenco_registrazioni.py)
+    elenco_registrazioni.py sessione_atem.py)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/script/registro_atem.py")
     set(WINISO_SCRIPT_SORGENTE "${CMAKE_CURRENT_SOURCE_DIR}/script")       # repository pubblico
 else()

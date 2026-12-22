@@ -35,6 +35,9 @@ void Impostazioni::da_json(const std::string& j) {
     tracce = json_valore(j, "tracce");
     setup = json_valore(j, "setup");
     abbinamenti_hd = json_valore(j, "abbinamenti_hd");
+    // Un file rovinato a mano o da un disco guasto: un percorso che non è testo valido farebbe solo errori.
+    for (std::string* s : {&cartella, &nome, &atem, &hyperdeck, &ritardi, &tracce, &setup, &abbinamenti_hd})
+        if (!utf8_valido(*s)) s->clear();
 }
 
 bool Impostazioni::ha_traccia(const std::string& p) const {

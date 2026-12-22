@@ -35,5 +35,6 @@ WiX Toolset
 Trademarks
   ATEM, DeckLink, HyperDeck, DaVinci Resolve, Desktop Video and Blackmagic Design are trademarks of
   Blackmagic Design Pty Ltd. Multicam Timecode Sync Recorder is not affiliated with or endorsed by
-  Blackmagic Design. Adobe and Premiere Pro are trademarks of Adobe. All other trademarks belong to
-  their owners.
+  Blackmagic Design. Adobe and Premiere Pro are trademarks of Adobe. DNxHD and DNxHR are trademarks of
+  Avid Technology, Inc.: the video is written with the VC-3 encoder of FFmpeg, compatible with them.
+  All other trademarks belong to their owners.

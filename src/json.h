@@ -3,6 +3,7 @@
 #pragma once
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
 
 // "testo" con le virgolette, pronto da mettere in un JSON.
@@ -70,9 +71,40 @@ inline std::string leggi_file(const std::wstring& percorso) {
     return r;
 }
 
+// Prima in un file accanto e poi al posto di quello vecchio: se la corrente manca a metà resta il file di prima
+// e non uno tronco (beta 15, sezione 9.107). Se il cambio non riesce, perché un altro programma tiene aperto
+// il vecchio, si riscrive sopra come prima.
 inline bool scrivi_file(const std::wstring& percorso, const std::string& testo) {
-    FILE* f = _wfopen(percorso.c_str(), L"wb");
-    if (!f) return false;
-    const bool ok = std::fwrite(testo.data(), 1, testo.size(), f) == testo.size();
-    return std::fclose(f) == 0 && ok;
+    auto scrivi = [&testo](const std::wstring& p) {
+        FILE* f = _wfopen(p.c_str(), L"wb");
+        if (!f) return false;
+        const bool ok = std::fwrite(testo.data(), 1, testo.size(), f) == testo.size();
+        return std::fclose(f) == 0 && ok;
+    };
+    const std::wstring accanto = percorso + L".tmp";
+    std::error_code ec;
+    if (scrivi(accanto)) {
+        std::filesystem::rename(accanto, percorso, ec);
+        if (!ec) return true;
+    }
+    std::error_code tolto;
+    std::filesystem::remove(accanto, tolto);
+    return scrivi(percorso);
+}
+
+// Vero se il testo è UTF-8 ben formato e senza zeri in mezzo. Quello che arriva dalla rete si guarda prima di
+// usarlo come percorso: std::filesystem lancia un errore sui byte sbagliati, e una richiesta come
+// /cartelle?percorso=%FF chiudeva il registratore anche mentre registrava (beta 15, sezione 9.107).
+inline bool utf8_valido(const std::string& s) {
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        const size_t n = c < 0x80 ? 0 : c >= 0xC2 && c <= 0xDF ? 1 : (c & 0xF0) == 0xE0 ? 2 : c >= 0xF0 && c <= 0xF4 ? 3 : 9;
+        if (c == 0 || n == 9 || i + n >= s.size() + (n == 0)) return false;
+        for (size_t k = 1; k <= n; ++k)
+            if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
+        const unsigned char d = n ? static_cast<unsigned char>(s[i + 1]) : 0;
+        if ((c == 0xE0 && d < 0xA0) || (c == 0xED && d > 0x9F) || (c == 0xF0 && d < 0x90) || (c == 0xF4 && d > 0x8F)) return false;
+        i += n + 1;
+    }
+    return true;
 }

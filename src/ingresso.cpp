@@ -236,8 +236,20 @@ HRESULT Ingresso::VideoInputFormatChanged(BMDVideoInputFormatChangedEvents, IDec
     return S_OK;
 }
 
+// Il callback lo chiama il driver Blackmagic: un errore che uscisse di qui chiuderebbe il registratore intero,
+// quindi vale per quel fotogramma, che si ripete come se non fosse arrivato (sezione 9.107).
 HRESULT Ingresso::VideoInputFrameArrived(IDeckLinkVideoInputFrame* f, IDeckLinkAudioInputPacket* pacchetto) {
     if (!f) return S_OK;
+    try {
+        arrivato(f, pacchetto);
+    } catch (const std::exception& e) {
+        static std::atomic<int> detti{0};
+        if (detti++ < 20) std::printf("⚠ %s: unexpected error on a frame: %s\n", nome_.c_str(), e.what());
+    }
+    return S_OK;
+}
+
+void Ingresso::arrivato(IDeckLinkVideoInputFrame* f, IDeckLinkAudioInputPacket* pacchetto) {
     InfoFotogramma info;
     info.arrivo_us = adesso_us();
     info.segnale = (f->GetFlags() & bmdFrameHasNoInputSource) == 0;
@@ -384,7 +396,6 @@ HRESULT Ingresso::VideoInputFrameArrived(IDeckLinkVideoInputFrame* f, IDeckLinkA
         std::lock_guard<std::mutex> l(m_tracce_);
         for (Traccia* tr : tracce_) tr->consegna(nullptr, 0, audio, info);
     }
-    return S_OK;
 }
 
 void Ingresso::misura_luce(bool accesa) {

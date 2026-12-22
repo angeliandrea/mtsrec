@@ -25,9 +25,9 @@ static const char* nome(Semaforo s) {
 // Dove finiscono le righe anche per la pagina, oltre che nella console: lo fissano le funzioni pubbliche.
 static thread_local std::vector<Voce>* raccolta = nullptr;
 
-static void riga(Semaforo& peggiore, Semaforo s, const std::string& testo) {
+static void riga(Semaforo& peggiore, Semaforo s, const std::string& testo, const std::string& azione = {}) {
     std::printf("  [%s] %s\n", nome(s), testo.c_str());
-    if (raccolta) raccolta->push_back({s, testo});
+    if (raccolta) raccolta->push_back({s, testo, azione});
     peggiore = std::max(peggiore, s);
 }
 
@@ -63,6 +63,21 @@ double byte_al_secondo(const ParametriCodifica& pc) {
     const double video = mb_al_secondo(pc.mbit, pc.cad) * 1e6 * 1.02;
     const double audio = pc.canali_audio * 3.0 * 48000 * (pc.wav ? 2 : 1);
     return video + audio;
+}
+
+double secondi_rimasti(const std::string& cartella, int tracce, const ParametriCodifica& pc) {
+    ULARGE_INTEGER libero{};
+    if (tracce < 1 || !GetDiskFreeSpaceExW(fs::u8path(cartella).c_str(), &libero, nullptr, nullptr)) return -1;
+    return libero.QuadPart / (byte_al_secondo(pc) * tracce);
+}
+
+int soglia_disco() {
+    static const int s = [] {
+        const char* v = std::getenv("MTSREC_STOP_DISCO");
+        const int n = v ? std::atoi(v) : 0;
+        return n > 0 ? n : 60;
+    }();
+    return s;
 }
 
 // ------------------------------------------------------------------ sistema e spazio
@@ -101,10 +116,10 @@ Semaforo controlli_sistema(std::vector<Voce>* voci) {
         riga(s, Semaforo::verde, "Windows Update paused until " + fino.substr(0, 10));
     else
         riga(s, Semaforo::giallo, "Windows Update active: it may download while recording — "
-                                  "Settings › Windows Update › Pause updates");
+                                  "Settings › Windows Update › Pause updates", "windows-update");
     if (chiave_esiste(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired") ||
         chiave_esiste(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending"))
-        riga(s, Semaforo::giallo, "a restart is pending for updates: better do it first");
+        riga(s, Semaforo::giallo, "a restart is pending for updates: better do it first", "windows-update");
     raccolta = prima;
     return s;
 }
@@ -116,14 +131,15 @@ Semaforo controlli_rapidi(const std::string& cartella, int tracce, const Paramet
     if (voci) raccolta = voci;
 
     // Cartelle sincronizzate: dentro, i file si caricano mentre si scrivono; sullo stesso disco, lo contendono.
-    const std::u8string assoluta = fs::absolute(fs::u8path(cartella)).u8string();
+    std::error_code ec;             // mai un errore lanciato da qui: fermerebbe il REC per un controllo
+    const std::u8string assoluta = fs::absolute(fs::u8path(cartella), ec).u8string();
     const std::string c = minuscolo(std::string(assoluta.begin(), assoluta.end()));
     const char unita = c.empty() ? 0 : c[0];
     struct Sync { const char* nome; std::string percorso; };
     std::vector<Sync> sync;
     if (const char* od = std::getenv("OneDrive")) sync.push_back({"OneDrive", minuscolo(od)});
     for (const char* d : {"c", "d", "e", "f", "g", "h"})
-        if (fs::exists(std::string(d) + ":\\SynologyDrive")) sync.push_back({"Synology Drive", std::string(d) + ":\\synologydrive"});
+        if (fs::exists(std::string(d) + ":\\SynologyDrive", ec)) sync.push_back({"Synology Drive", std::string(d) + ":\\synologydrive"});
     bool sync_ok = true;
     for (const auto& x : sync) {
         if (c.rfind(x.percorso, 0) == 0) {
@@ -156,11 +172,11 @@ Semaforo controlli_rapidi(const std::string& cartella, int tracce, const Paramet
     } else {
         std::printf("  [  --  ] antivirus exclusion: readable only by an administrator, check it manually\n");
     }
-    std::printf("  [  --  ] sleep: blocked by the program while recording\n");
+    std::printf("  [  --  ] sleep and screen off: blocked by the program while recording\n");
 
     // Spazio: quante ore ci stanno con queste tracce.
     ULARGE_INTEGER libero{};
-    fs::create_directories(fs::u8path(cartella));
+    fs::create_directories(fs::u8path(cartella), ec);
     if (GetDiskFreeSpaceExW(fs::u8path(cartella).c_str(), &libero, nullptr, nullptr)) {
         const double serve = byte_al_secondo(pc) * tracce;
         const double ore = libero.QuadPart * 0.95 / serve / 3600;     // il 5% resta libero: un disco pieno rallenta
@@ -232,7 +248,8 @@ double disco_al_massimo(const std::string& cartella, int tracce, const Parametri
 }
 
 // ------------------------------------------------------------------ processore
-double codifica_al_massimo(int tracce, const ParametriCodifica& pc, double secondi, int ampiezza) {
+double codifica_al_massimo(int tracce, const ParametriCodifica& pc, double secondi, int ampiezza,
+                           const std::atomic<bool>* smetti) {
     // Un'immagine che somiglia a una ripresa: barre in alto, sfumature sotto e grana da sensore,
     // ampiezza ±N livelli. La velocità del DNxHD a bitrate fisso dipende molto dalla grana:
     // sulla stessa immagine ffmpeg va a 532 fotogrammi al secondo senza e a 101 con ±8.
@@ -269,7 +286,9 @@ double codifica_al_massimo(int tracce, const ParametriCodifica& pc, double secon
             c.chiudi(e);
         });
     const auto t0 = Clock::now();
-    std::this_thread::sleep_for(std::chrono::duration<double>(secondi));
+    const auto fine = t0 + std::chrono::duration<double>(secondi);
+    while (Clock::now() < fine && !(smetti && *smetti))
+        std::this_thread::sleep_for(std::min<Clock::duration>(std::chrono::milliseconds(50), std::chrono::duration_cast<Clock::duration>(fine - Clock::now())));
     basta = true;
     for (auto& f : fili) f.join();
     return fatti / std::chrono::duration<double>(Clock::now() - t0).count();

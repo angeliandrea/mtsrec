@@ -18,7 +18,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import tagli_da_atem
-from cadenza import Cadenza
 
 ESTENSIONI = {".mov", ".mp4", ".mxf"}
 PROGRAMMA = {"program", "programma", "pgm", "pgmout", "programout", "me1", "me1program", "master"}
@@ -71,14 +70,13 @@ def elenca(registrazione, cartella):
     import progetto_da_registratore
     registrazione, cartella = Path(registrazione), Path(cartella)
     # la cadenza della registrazione (sezione 9.79): sonda() legge i timecode con quella
-    TB = progetto_da_registratore.TB = Cadenza.da_registrazione(registrazione)
+    TB = progetto_da_registratore.TB = progetto_da_registratore.cadenza_della_registrazione(registrazione)
     if not cartella.is_dir():
         sys.exit(f"folder not found: {cartella}")
     inizio, durata = finestra(registrazione)
     ingressi = {}
     if (registrazione / "atem.jsonl").exists():
-        _, nomi, _ = tagli_da_atem.leggi(registrazione / "atem.jsonl", TB)
-        ingressi = {n: v for n, v in nomi.items() if 0 < n < 1000}
+        ingressi = {n: v for n, v in tagli_da_atem.nomi_ingressi(registrazione / "atem.jsonl").items() if 0 < n < 1000}
     giorno = TB.giorno
     clip = []
     for p in sorted(x for x in cartella.rglob("*") if x.suffix.lower() in ESTENSIONI and x.is_file()):
@@ -97,7 +95,7 @@ def elenca(registrazione, cartella):
         comune = max(0, min(da + n, durata) - max(da, 0))
         cartella_deck = p.parent.name if p.parent != cartella else ""
         voce.update(tc=tagli_da_atem.tc_testo(tc, TB), fine=tagli_da_atem.tc_testo(tc + n, TB), fotogrammi=n,
-                    scarto=da, comune=comune, audio=audio,
+                    scarto=da, comune=comune, audio=bool(audio),
                     proposta=proposta([voce["deck"], cartella_deck], ingressi))
         clip.append(voce)
     return {"registrazione": str(registrazione), "cartella": str(cartella),

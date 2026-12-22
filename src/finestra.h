@@ -17,8 +17,10 @@ public:
     ~Finestra();
     // perche_no: chiamata quando si chiude la finestra. ferma: chiamata se chi chiude risponde sì.
     // cartella_dati: dove WebView2 tiene i suoi file, fuori dalla cartella del programma.
+    // spegni: Windows si sta spegnendo e non aspetta più. Finché perche_no dice qualcosa la finestra chiede a Windows
+    // di aspettare, e chi spegne ne vede il motivo; se va avanti lo stesso si chiudono i file (sezione 9.107).
     void apri(const std::string& url, const std::wstring& cartella_dati, std::function<Blocco()> perche_no,
-              std::function<void()> ferma = {});
+              std::function<void()> ferma = {}, std::function<void()> spegni = {});
     // La finestra è stata chiusa da chi la usa, o non si è potuta aprire.
     bool chiusa() const { return chiusa_.load(); }
     // Dal programma, a registratore chiuso: la chiude senza chiedere.
@@ -30,5 +32,5 @@ private:
     std::atomic<bool> chiusa_{false};
     std::atomic<void*> hwnd_{nullptr};
     std::function<Blocco()> perche_no_;
-    std::function<void()> ferma_;
+    std::function<void()> ferma_, spegni_;
 };
